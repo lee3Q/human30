@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+import human30.studio as studio_module
 from human30.studio import StudioRequestHandler
 
 
@@ -187,4 +188,38 @@ def test_http_rejects_malformed_and_oversized_content_length(studio_base_url):
     response = connection.getresponse()
     assert response.status == 413
     response.read()
+    connection.close()
+
+
+def test_http_rejects_truncated_body_without_waiting_for_full_content_length(studio_base_url):
+    parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
+    assert parsed
+    host, port = parsed.group(1), int(parsed.group(2))
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/environment")
+    connection.putheader("Content-Length", "32")
+    connection.endheaders(b"{}")
+    connection.sock.shutdown(1)
+    response = connection.getresponse()
+
+    assert response.status == 400
+    assert "shorter" in response.read().decode("utf-8")
+    connection.close()
+
+
+def test_http_times_out_when_body_stalls(studio_base_url, monkeypatch):
+    monkeypatch.setattr(studio_module, "REQUEST_BODY_READ_TIMEOUT_SECONDS", 0.05)
+    parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
+    assert parsed
+    host, port = parsed.group(1), int(parsed.group(2))
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/environment")
+    connection.putheader("Content-Length", "32")
+    connection.endheaders()
+    response = connection.getresponse()
+
+    assert response.status == 408
+    assert "timed out" in response.read().decode("utf-8")
     connection.close()

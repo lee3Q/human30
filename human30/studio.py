@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
+import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +41,8 @@ MAX_POLICY_GRID_VALUES = 32
 MAX_POLICY_EVALUATIONS = 4_096
 MAX_POLICY_TICKS = 10
 MAX_POLICY_ROUNDS = 10
+REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
+REQUEST_BODY_READ_CHUNK_SIZE = 64 * 1024
 
 
 def _bounded_int(value: Any, *, name: str, minimum: int, maximum: int) -> int:
@@ -78,6 +82,19 @@ def _validate_policy_budget(body: dict[str, Any]) -> None:
     )
     if evaluations > MAX_POLICY_EVALUATIONS:
         raise ValueError(f"policy grid contains at most {MAX_POLICY_EVALUATIONS} evaluations")
+
+
+def _parse_prior_votes(value: Any) -> dict[int, int]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("prior_votes must be a JSON object")
+    return {
+        _bounded_int(key, name="prior_votes character id", minimum=1, maximum=MAX_COHORT_SIZE): _bounded_int(
+            votes, name="prior_votes value", minimum=0, maximum=MAX_COHORT_SIZE
+        )
+        for key, votes in value.items()
+    }
 
 
 def get_meta() -> dict[str, Any]:
@@ -154,8 +171,7 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             runs = _bounded_int(body.get("runs", 1), name="runs", minimum=1, maximum=MAX_SIMULATION_TICKS)
             provider = str(body.get("provider", "engine"))
             model = body.get("model") or None
-            prior_votes_raw = body.get("prior_votes") or {}
-            prior_votes = {int(k): int(v) for k, v in prior_votes_raw.items()} if isinstance(prior_votes_raw, dict) else {}
+            prior_votes = _parse_prior_votes(body.get("prior_votes"))
 
             cohort = load_cohort(seed, auto_generate=True)
             if runs > 1:
@@ -409,7 +425,33 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_REQUEST_BYTES:
             self._send_json(413, {"error": f"Request body must be between 0 and {MAX_REQUEST_BYTES} bytes"})
             return
-        raw = self.rfile.read(length) if length > 0 else b"{}"
+        if length == 0:
+            raw = b"{}"
+        else:
+            raw_parts: list[bytes] = []
+            remaining = length
+            deadline = time.monotonic() + REQUEST_BODY_READ_TIMEOUT_SECONDS
+            original_timeout = self.connection.gettimeout()
+            try:
+                while remaining:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
+                        return
+                    self.connection.settimeout(timeout)
+                    try:
+                        chunk = self.rfile.read(min(remaining, REQUEST_BODY_READ_CHUNK_SIZE))
+                    except socket.timeout:
+                        self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
+                        return
+                    if not chunk:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Request body is shorter than Content-Length"})
+                        return
+                    raw_parts.append(chunk)
+                    remaining -= len(chunk)
+            finally:
+                self.connection.settimeout(original_timeout)
+            raw = b"".join(raw_parts)
         try:
             body = json.loads(raw.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):

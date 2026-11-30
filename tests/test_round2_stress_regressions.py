@@ -113,3 +113,20 @@ def test_studio_rejects_non_finite_and_out_of_range_ids(path, body):
 
     assert status == 400
     assert "integer" in response["error"] or "between" in response["error"]
+
+
+@pytest.mark.parametrize(
+    "prior_votes",
+    [
+        {"9": float("inf")},
+        {"9": -1},
+        {"101": 1},
+        {"9": 1.5},
+        [],
+    ],
+)
+def test_studio_rejects_malformed_prior_votes(prior_votes):
+    status, response = dispatch_api("POST", "/api/simulate", {"prior_votes": prior_votes})
+
+    assert status == 400
+    assert "prior_votes" in response["error"]
