@@ -43,6 +43,15 @@ def test_multi_shop_market_is_deterministic_and_rejects_an_empty_market():
         simulate_multi_shop_market(1, shops=[])
 
 
+def test_multi_shop_market_rejects_non_finite_shop_inputs_and_oversized_markets():
+    with pytest.raises(ValueError, match="base_price"):
+        simulate_multi_shop_market(1, shops=[{"shop_id": "bad", "base_price": float("inf")}])
+    with pytest.raises(ValueError, match="reputation"):
+        simulate_multi_shop_market(1, shops=[{"shop_id": "bad", "reputation": None}])
+    with pytest.raises(ValueError, match="at most 64"):
+        simulate_multi_shop_market(1, shops=[{"shop_id": str(index)} for index in range(65)])
+
+
 def test_policy_optimizer_returns_requested_grid_and_pareto_rows():
     result = optimize_policy(
         1,
@@ -57,6 +66,17 @@ def test_policy_optimizer_returns_requested_grid_and_pareto_rows():
     for row in result["pareto_frontier"]:
         assert row["frontier_rank"] >= 1
         assert row["policy"]["base_price"] in {90.0, 110.0}
+
+
+def test_policy_optimizer_caps_direct_grid_expansion():
+    with pytest.raises(ValueError, match="at most 4096"):
+        optimize_policy(
+            1,
+            price_grid=range(32),
+            urgency_markdowns=range(32),
+            warranty_grid=range(5),
+            ticks=1,
+        )
 
 
 def test_studio_market_and_optimizer_routes_return_reproducible_payloads():

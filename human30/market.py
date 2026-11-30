@@ -7,12 +7,14 @@ the same perishable commerce and word-of-mouth accounting as a single shop.
 
 from __future__ import annotations
 
+import math
 from itertools import product
 from typing import Any, Iterable, Mapping, Sequence
 
 from human30.environment import (
     EnvironmentRules,
     _clamp,
+    _number,
     _stable_int,
     build_judgment_states,
     simulate_environment,
@@ -20,10 +22,17 @@ from human30.environment import (
 from human30.generator import load_cohort
 
 
+MAX_SHOPS = 64
+MAX_POLICY_GRID_VALUES = 32
+MAX_POLICY_EVALUATIONS = 4_096
+
+
 def _float_grid(values: Iterable[Any] | None, default: Sequence[float]) -> list[float]:
     source = default if values is None else values
     result = []
-    for value in source:
+    for index, value in enumerate(source):
+        if index >= MAX_POLICY_GRID_VALUES:
+            raise ValueError(f"policy grid contains at most {MAX_POLICY_GRID_VALUES} values")
         try:
             number = float(value)
         except (TypeError, ValueError):
@@ -46,14 +55,42 @@ def _shop_rules(shop: Mapping[str, Any], base_rules: Mapping[str, Any] | None) -
     return rules
 
 
+def _normalise_shop(raw: Mapping[str, Any], index: int) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"shop {index} must be an object")
+    shop = dict(raw)
+    shop_id = str(shop.get("shop_id", f"shop-{index + 1}"))
+    if not shop_id or len(shop_id) > 128:
+        raise ValueError("shop_id must contain between 1 and 128 characters")
+    if "base_price" in shop:
+        base_price = _number(shop["base_price"], float("nan"))
+        if not (math.isfinite(base_price) and base_price > 0):
+            raise ValueError(f"shop {shop_id} base_price must be a finite positive number")
+        shop["base_price"] = base_price
+    reputation = _number(shop.get("reputation", 0.5), float("nan"))
+    if not (math.isfinite(reputation) and 0.0 <= reputation <= 1.0):
+        raise ValueError(f"shop {shop_id} reputation must be between 0 and 1")
+    shop["reputation"] = reputation
+    if "quality_signal" in shop:
+        quality_signal = _number(shop["quality_signal"], float("nan"))
+        if not (math.isfinite(quality_signal) and 0.0 <= quality_signal <= 1.0):
+            raise ValueError(f"shop {shop_id} quality_signal must be between 0 and 1")
+        shop["quality_signal"] = quality_signal
+    shop["shop_id"] = shop_id
+    return shop
+
+
 def _shop_price(shop: Mapping[str, Any], rules: EnvironmentRules) -> float:
-    base_price = float(shop.get("base_price", rules.base_price))
+    base_price = _number(shop.get("base_price", rules.base_price), float("nan"))
+    if not (base_price == base_price and abs(base_price) != float("inf") and base_price > 0):
+        raise ValueError("shop base_price must be a finite positive number")
+    base_price = min(base_price, 1_000_000_000.0)
     return round(max(0.01, base_price * (1.0 + rules.fee_rate) * (1.0 - rules.urgency_markdown)), 2)
 
 
 def _customer_cohort(cohort_or_seed: dict[str, Any] | int, persona_ids: Sequence[int]) -> dict[str, Any]:
     """Build the shop simulation input from the personas allocated to a shop."""
-    cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, dict) else cohort_or_seed
+    cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, Mapping) else cohort_or_seed
     wanted = {int(persona_id) for persona_id in persona_ids}
     characters = [character for character in cohort["characters"] if int(character["id"]) in wanted]
     return {"seed": int(cohort.get("seed", 1)), "characters": characters}
@@ -100,17 +137,19 @@ def simulate_multi_shop_market(
     ]
     if not supplied:
         raise ValueError("at least one shop is required")
+    if len(supplied) > MAX_SHOPS:
+        raise ValueError(f"shops must contain at most {MAX_SHOPS} items")
     normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, raw in enumerate(supplied):
-        shop = dict(raw)
-        shop_id = str(shop.get("shop_id", f"shop-{index + 1}"))
+        shop = _normalise_shop(raw, index)
+        shop_id = shop["shop_id"]
         if shop_id in seen:
             raise ValueError(f"duplicate shop_id: {shop_id}")
         seen.add(shop_id)
-        shop["shop_id"] = shop_id
-        shop["reputation"] = _clamp(float(shop.get("reputation", 0.5)))
         normalized.append(shop)
+    if base_rules is not None and not isinstance(base_rules, Mapping) and not isinstance(base_rules, EnvironmentRules):
+        raise ValueError("base_rules must be a mapping")
     rules = base_rules.as_dict() if isinstance(base_rules, EnvironmentRules) else dict(base_rules or {})
     config = EnvironmentRules.from_mapping(rules)
     states = build_judgment_states(cohort_or_seed, seed=seed)
@@ -236,6 +275,9 @@ def optimize_policy(
     price_values = _float_grid(price_grid if price_grid is not None else prices, (config.base_price * 0.85, config.base_price, config.base_price * 1.15))
     urgency_values = _float_grid(urgency_markdowns, (0.0, 0.08, 0.16))
     warranty_values = _float_grid(warranty_grid if warranty_grid is not None else warranty_enforcements, (0.2, 0.55, 0.9))
+    evaluation_count = len(price_values) * len(urgency_values) * len(warranty_values)
+    if evaluation_count > MAX_POLICY_EVALUATIONS:
+        raise ValueError(f"policy grid contains at most {MAX_POLICY_EVALUATIONS} evaluations")
     rows: list[dict[str, Any]] = []
     for price, urgency, warranty in product(price_values, urgency_values, warranty_values):
         rules = {**config.as_dict(), "base_price": price, "urgency_markdown": _clamp(urgency), "warranty_enforcement": _clamp(warranty)}

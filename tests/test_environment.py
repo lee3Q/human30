@@ -107,6 +107,12 @@ class EnvironmentLabTests(unittest.TestCase):
         self.assertEqual(result["social_graph"][1], [2])
         self.assertEqual(result["social_graph"][2], [1])
 
+    def test_custom_cohort_rejects_invalid_and_duplicate_persona_ids(self):
+        with self.assertRaisesRegex(ValueError, "duplicate persona id"):
+            simulate_environment({"seed": 1, "characters": [{"id": 1}, {"id": 1}]})
+        with self.assertRaisesRegex(ValueError, "persona id must be an integer"):
+            simulate_environment({"seed": 1, "characters": [{"id": "unknown"}]})
+
     def test_studio_rejects_non_object_json_body_and_expensive_policy_grid(self):
         status, response = dispatch_api("POST", "/api/environment", [])
         self.assertEqual(status, 400)
@@ -138,6 +144,14 @@ class EnvironmentLabTests(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("at most 64", response["error"])
+
+        for invalid_shop in (
+            {"shop_id": "bad-price", "base_price": None},
+            {"shop_id": "bad-reputation", "reputation": float("nan")},
+        ):
+            status, response = dispatch_api("POST", "/api/market", {"shops": [invalid_shop]})
+            self.assertEqual(status, 400)
+            self.assertIn("shop", response["error"])
 
     def test_studio_environment_endpoint_uses_same_engine(self):
         status, response = dispatch_api(

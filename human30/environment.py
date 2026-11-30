@@ -30,6 +30,33 @@ def _number(value: Any, default: float = 0.0) -> float:
     return number if math.isfinite(number) else default
 
 
+def _persona_id(value: Any) -> int:
+    """Parse one finite integer persona identifier at the input boundary."""
+    if isinstance(value, bool):
+        raise ValueError("persona id must be an integer")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError("persona id must be an integer")
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("persona id must be an integer") from exc
+
+
+def _validate_cohort(cohort: Mapping[str, Any]) -> None:
+    """Reject malformed customer records before they enter the simulator."""
+    characters = cohort.get("characters")
+    if not isinstance(characters, list):
+        raise ValueError("cohort characters must be a list")
+    seen: set[int] = set()
+    for index, character in enumerate(characters):
+        if not isinstance(character, Mapping):
+            raise ValueError(f"cohort character {index} must be an object")
+        persona_id = _persona_id(character.get("id"))
+        if persona_id in seen:
+            raise ValueError(f"duplicate persona id: {persona_id}")
+        seen.add(persona_id)
+
+
 def _contains(value: Any, *needles: str) -> bool:
     text = str(value).lower()
     return any(needle.lower() in text for needle in needles)
@@ -107,6 +134,8 @@ class EnvironmentRules:
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, Any] | None = None) -> "EnvironmentRules":
+        if values is not None and not isinstance(values, Mapping):
+            raise ValueError("environment rules must be a mapping")
         merged = dict(DEFAULT_RULES)
         if values:
             merged.update(values)
@@ -195,8 +224,9 @@ def derive_judgment_state(character: Mapping[str, Any], *, seed: int = 1) -> dic
     trust = 0.55 + secure + (support - 0.5) * 0.25 - ace * 0.035
     trust -= 0.04 if _contains(attachment.get("style"), "회피", "불안") else 0.0
     budget = max(35.0, round(72.0 + iq * 0.24 + age * 0.55 - ace * 4.5 + support * 18.0, 2))
+    persona_id = _persona_id(character.get("id"))
     state = {
-        "persona_id": int(character.get("id", 0)),
+        "persona_id": persona_id,
         "budget": budget,
         "urgency": _clamp(urgent),
         "trust_memory": _clamp(trust),
@@ -209,13 +239,16 @@ def derive_judgment_state(character: Mapping[str, Any], *, seed: int = 1) -> dic
             "fairness sensitivity",
         ],
         "source_layers": ["body", "memory", "identity", "korea"],
-        "state_seed": _stable_int(seed, character.get("id", 0)),
+        "state_seed": _stable_int(seed, persona_id),
     }
     return state
 
 
 def build_judgment_states(cohort_or_seed: dict[str, Any] | int = 1, *, seed: int | None = None) -> list[dict[str, Any]]:
-    cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, dict) else cohort_or_seed
+    cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, Mapping) else cohort_or_seed
+    if not isinstance(cohort, Mapping):
+        raise ValueError("cohort must be an object")
+    _validate_cohort(cohort)
     source_seed = int(seed if seed is not None else cohort.get("seed", 1))
     return [derive_judgment_state(character, seed=source_seed) for character in cohort["characters"]]
 
@@ -593,7 +626,9 @@ def simulate_environment(
     social_graph: Mapping[int | str, Iterable[int]] | None = None,
 ) -> dict[str, Any]:
     """Run a deterministic multi-tick proposal/counter-offer environment."""
-    cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, dict) else cohort_or_seed
+    cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, Mapping) else cohort_or_seed
+    if not isinstance(cohort, Mapping):
+        raise ValueError("cohort must be an object")
     cohort_seed = int(seed if seed is not None else cohort.get("seed", 1))
     config = rules if isinstance(rules, EnvironmentRules) else EnvironmentRules.from_mapping(rules)
     if rounds is not None:
