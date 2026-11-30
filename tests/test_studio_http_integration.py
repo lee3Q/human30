@@ -345,6 +345,92 @@ def test_http_reports_socket_timeout_setup_failure():
     assert handler.close_connection is True
 
 
+def test_http_reports_socket_timeout_lookup_failure():
+    class Body:
+        def read(self, _length):
+            return b"{}"
+
+    class FailingConnection:
+        def gettimeout(self):
+            raise OSError("peer socket is closed")
+
+    class FakeHandler:
+        path = "/api/environment"
+        headers = {"Content-Length": "2"}
+        rfile = Body()
+        connection = FailingConnection()
+        close_connection = False
+
+        def __init__(self):
+            self.responses = []
+
+        def _send_json(self, status, data):
+            self.responses.append((status, data))
+
+        def _send_json_and_close(self, status, data):
+            self.close_connection = True
+            self._send_json(status, data)
+
+    handler = FakeHandler()
+    StudioRequestHandler.do_POST(handler)
+
+    assert handler.responses == [(400, {"error": "Request body read failed"})]
+    assert handler.close_connection is True
+
+
+def test_http_rejects_a_body_reader_that_overruns_content_length():
+    class OverlongBody:
+        def read(self, _length):
+            return b"{}x"
+
+    class Connection:
+        def gettimeout(self):
+            return 3.0
+
+        def settimeout(self, _value):
+            return None
+
+    class FakeHandler:
+        path = "/api/environment"
+        headers = {"Content-Length": "2"}
+        rfile = OverlongBody()
+        connection = Connection()
+        close_connection = False
+
+        def __init__(self):
+            self.responses = []
+
+        def _send_json(self, status, data):
+            self.responses.append((status, data))
+
+        def _send_json_and_close(self, status, data):
+            self.close_connection = True
+            self._send_json(status, data)
+
+    handler = FakeHandler()
+    StudioRequestHandler.do_POST(handler)
+
+    assert handler.responses == [(400, {"error": "Request body exceeds Content-Length"})]
+    assert handler.close_connection is True
+
+
+def test_http_response_write_disconnect_is_quiet():
+    class BrokenWriter:
+        def write(self, _payload):
+            raise BrokenPipeError("client disconnected")
+
+    handler = object.__new__(StudioRequestHandler)
+    handler.wfile = BrokenWriter()
+    handler.close_connection = False
+    handler.send_response = lambda _status: None
+    handler.send_header = lambda _name, _value: None
+    handler.end_headers = lambda: None
+
+    StudioRequestHandler._send_json(handler, 400, {"error": "bad request"})
+
+    assert handler.close_connection is True
+
+
 def test_http_rejects_nonstandard_json_constants_and_duplicate_keys(studio_base_url):
     parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
     assert parsed

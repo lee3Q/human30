@@ -411,12 +411,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: int, data: dict[str, Any]) -> None:
         payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
 
     def _send_json_and_close(self, status: int, data: dict[str, Any]) -> None:
         self.close_connection = True
@@ -470,7 +473,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             raw_parts: list[bytes] = []
             remaining = length
             deadline = time.monotonic() + REQUEST_BODY_READ_TIMEOUT_SECONDS
-            original_timeout = self.connection.gettimeout()
+            try:
+                original_timeout = self.connection.gettimeout()
+            except OSError:
+                self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Request body read failed"})
+                return
             try:
                 while remaining:
                     timeout = deadline - time.monotonic()
@@ -492,6 +499,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         return
                     if not chunk:
                         self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Request body is shorter than Content-Length"})
+                        return
+                    if len(chunk) > remaining:
+                        self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Request body exceeds Content-Length"})
                         return
                     raw_parts.append(chunk)
                     remaining -= len(chunk)
