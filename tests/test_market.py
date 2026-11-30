@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import repeat
+
 import pytest
 
 from human30 import simulate_environment
@@ -50,6 +52,13 @@ def test_multi_shop_market_rejects_non_finite_shop_inputs_and_oversized_markets(
         simulate_multi_shop_market(1, shops=[{"shop_id": "bad", "reputation": None}])
     with pytest.raises(ValueError, match="at most 64"):
         simulate_multi_shop_market(1, shops=[{"shop_id": str(index)} for index in range(65)])
+    with pytest.raises(ValueError, match="shop_id must be a string"):
+        simulate_multi_shop_market(1, shops=[{"shop_id": []}])
+
+
+def test_multi_shop_market_bounds_untrusted_shop_iterables_before_materializing_them():
+    with pytest.raises(ValueError, match="at most 64"):
+        simulate_multi_shop_market(1, shops=repeat({"shop_id": "unbounded"}))
 
 
 def test_multi_shop_market_rejects_fractional_and_boolean_iteration_limits():
@@ -75,7 +84,7 @@ def test_policy_optimizer_returns_requested_grid_and_pareto_rows():
 
 
 def test_policy_optimizer_caps_direct_grid_expansion():
-    with pytest.raises(ValueError, match="at most 4096"):
+    with pytest.raises(ValueError, match="at most 512"):
         optimize_policy(
             1,
             price_grid=range(32),
@@ -156,7 +165,7 @@ def test_studio_policy_budget_matches_alias_precedence():
     )
 
     assert status == 400
-    assert "at most 4096" in response["error"]
+    assert "at most 512" in response["error"]
 
 
 def test_market_reports_convergence_when_the_iteration_budget_is_one():

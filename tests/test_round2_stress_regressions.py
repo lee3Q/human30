@@ -134,6 +134,22 @@ def test_studio_rejects_malformed_prior_votes(prior_votes):
     assert "prior_votes" in response["error"]
 
 
+def test_studio_rejects_prior_votes_for_missing_characters_and_noncanonical_ids():
+    for prior_votes in ({"31": 1}, {" 9": 1}, {"09": 1}):
+        status, response = dispatch_api("POST", "/api/simulate", {"prior_votes": prior_votes})
+
+        assert status == 400
+        assert "prior_votes" in response["error"]
+
+
+def test_studio_rejects_unknown_simulation_choices():
+    for field, value in (("stage_id", "S999"), ("scenario_id", "SC999"), ("provider", "not-a-provider")):
+        status, response = dispatch_api("POST", "/api/simulate", {field: value})
+
+        assert status == 400
+        assert field in response["error"]
+
+
 def test_studio_rejects_non_array_prompt_character_ids():
     status, response = dispatch_api("POST", "/api/prompt", {"char_ids": {"9": 1}})
 

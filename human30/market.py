@@ -8,7 +8,7 @@ the same perishable commerce and word-of-mouth accounting as a single shop.
 from __future__ import annotations
 
 import math
-from itertools import product
+from itertools import islice, product
 from typing import Any, Iterable, Mapping, Sequence
 
 from human30.environment import (
@@ -25,7 +25,7 @@ from human30.generator import load_cohort
 
 MAX_SHOPS = 64
 MAX_POLICY_GRID_VALUES = 32
-MAX_POLICY_EVALUATIONS = 4_096
+MAX_POLICY_EVALUATIONS = 512
 MAX_POLICY_ROUNDS = 10
 MAX_POLICY_TICKS = 10
 MAX_MARKET_ITERATIONS = 50
@@ -89,7 +89,10 @@ def _normalise_shop(raw: Mapping[str, Any], index: int) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise ValueError(f"shop {index} must be an object")
     shop = dict(raw)
-    shop_id = str(shop.get("shop_id", f"shop-{index + 1}"))
+    raw_shop_id = shop.get("shop_id", f"shop-{index + 1}")
+    if not isinstance(raw_shop_id, str):
+        raise ValueError("shop_id must be a string")
+    shop_id = raw_shop_id
     if not shop_id or len(shop_id) > 128:
         raise ValueError("shop_id must contain between 1 and 128 characters")
     if "base_price" in shop:
@@ -162,10 +165,16 @@ def simulate_multi_shop_market(
 ) -> dict[str, Any]:
     """Solve a deterministic Bertrand-style allocation with reputation effects."""
     sim_seed = _integer_value(sim_seed, name="sim_seed")
-    supplied = list(shops) if shops is not None else [
-        {"shop_id": "shop-a", "base_price": 96.0, "reputation": 0.50},
-        {"shop_id": "shop-b", "base_price": 100.0, "reputation": 0.70},
-    ]
+    if shops is None:
+        supplied = [
+            {"shop_id": "shop-a", "base_price": 96.0, "reputation": 0.50},
+            {"shop_id": "shop-b", "base_price": 100.0, "reputation": 0.70},
+        ]
+    else:
+        try:
+            supplied = list(islice(shops, MAX_SHOPS + 1))
+        except TypeError as exc:
+            raise ValueError("shops must be an iterable") from exc
     if not supplied:
         raise ValueError("at least one shop is required")
     if len(supplied) > MAX_SHOPS:

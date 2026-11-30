@@ -8,6 +8,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import threading
 from typing import Any
@@ -71,6 +72,32 @@ def test_html_and_inline_javascript_are_served_without_console_errors(studio_bas
     status, _, index_html = _request(studio_base_url, "GET", "/index.html")
     assert status == 200
     assert index_html == html
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_http_rejects_request_targets_that_urlparse_cannot_parse(studio_base_url, method):
+    parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
+    assert parsed
+    host, port = parsed.group(1), int(parsed.group(2))
+    request = (
+        f"{method} http://[ HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\n"
+        "Content-Length: 0\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+
+    with socket.create_connection((host, port), timeout=5) as connection:
+        connection.sendall(request)
+        chunks = []
+        while True:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        response = b"".join(chunks)
+
+    assert response.startswith(b"HTTP/1.0 400")
+    assert b"Invalid request target" in response
 
 
 def test_all_web_studio_http_routes_round_trip(studio_base_url):
@@ -165,6 +192,29 @@ def test_all_web_studio_http_routes_round_trip(studio_base_url):
         assert prompt["prompt"]
     finally:
         generated_path.unlink(missing_ok=True)
+
+
+def test_studio_generation_requires_explicit_force_before_replacing_a_seed(monkeypatch):
+    calls = []
+
+    def fake_save(_cohort, _out_path=None, *, force=False):
+        calls.append(force)
+        if not force:
+            raise FileExistsError("seed already exists")
+
+    monkeypatch.setattr(studio_module, "save_cohort", fake_save)
+
+    status, response = studio_module.dispatch_api(
+        "POST", "/api/cohorts/generate", {"seed": 910003, "count": 30, "force": False}
+    )
+    assert status == 409
+    assert "force=true" in response["error"]
+
+    status, response = studio_module.dispatch_api(
+        "POST", "/api/cohorts/generate", {"seed": 910003, "count": 30, "force": True}
+    )
+    assert status == 200
+    assert calls == [False, True]
 
 
 def test_http_rejects_malformed_and_oversized_content_length(studio_base_url):
@@ -469,6 +519,26 @@ def test_http_rejects_nonstandard_json_constants_and_duplicate_keys(studio_base_
         assert response.status == 400
         assert "Invalid JSON" in response.read().decode("utf-8")
         connection.close()
+
+
+def test_http_serializes_lone_surrogates_without_dropping_the_response(studio_base_url):
+    parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
+    assert parsed
+    host, port = parsed.group(1), int(parsed.group(2))
+    raw_body = b'{"custom_stimulus":"\\ud800"}'
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/prompt")
+    connection.putheader("Content-Length", str(len(raw_body)))
+    connection.putheader("Content-Type", "application/json")
+    connection.endheaders(raw_body)
+    response = connection.getresponse()
+    payload = response.read()
+    connection.close()
+
+    assert response.status == 200
+    assert b"\\ud800" in payload
+    assert json.loads(payload.decode("utf-8"))["prompt"]
 
 
 def test_http_rejects_deeply_nested_json_without_dropping_the_handler(studio_base_url):

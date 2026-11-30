@@ -864,7 +864,7 @@
       const seedInput = document.getElementById("newSeedInput").value.trim();
       const seed = seedInput ? Number(seedInput) : Math.floor(Math.random() * 899) + 100;
       const ageMode = document.getElementById("newSeedAgeMode").value;
-      const res = await api("POST", "/api/cohorts/generate", { seed, count: 30, age_mode: ageMode });
+      const res = await api("POST", "/api/cohorts/generate", { seed, count: 30, age_mode: ageMode, force: true });
       META.seeds = res.seeds;
       CURRENT_SEED = seed;
       populateSelectors();

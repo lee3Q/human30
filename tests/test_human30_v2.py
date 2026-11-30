@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import human30.simulator as simulator_module
 from human30 import (
     cohort_analytics,
     compile_prompt,
@@ -82,6 +83,46 @@ def test_multi_simulation_and_interrogation():
     assert reply["public_reply"]
     assert reply["xray_thought"]
     assert reply["subconscious_leak"]
+
+
+def test_malformed_provider_overrides_are_ignored(monkeypatch):
+    monkeypatch.setattr(
+        simulator_module,
+        "_call_llm_json",
+        lambda *args, **kwargs: {
+            "overrides": [
+                {"id": "bad", "utterance": []},
+                {"id": 9, "utterance": [], "surface": {"bad": True}},
+            ]
+        },
+    )
+
+    scene = simulate_scene(1, provider="openai")
+
+    assert scene["provider"] == "openai"
+    assert len(scene["participants"]) == 30
+
+
+def test_malformed_provider_interrogation_fields_keep_engine_values(monkeypatch):
+    monkeypatch.setattr(
+        simulator_module,
+        "_call_llm_json",
+        lambda *args, **kwargs: {
+            "public_reply": "provider reply",
+            "xray_thought": [],
+            "subconscious_leak": {"bad": True},
+            "defense": ["bad"],
+            "sincerity": [],
+        },
+    )
+
+    reply = interrogate_character(1, 9, "왜 그렇게 행동했나요?", provider="openai")
+
+    assert reply["public_reply"] == "provider reply"
+    assert isinstance(reply["xray_thought"], str)
+    assert isinstance(reply["subconscious_leak"], str)
+    assert isinstance(reply["defense_mechanism"], str)
+    assert 0 <= reply["sincerity_score"] <= 100
 
 
 @pytest.mark.parametrize("axis", ["body", "memory", "identity", "world_model"])

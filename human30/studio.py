@@ -26,7 +26,7 @@ from human30.environment import (
     simulate_environment,
 )
 from human30.generator import generate_cohort, list_seeds, load_cohort, save_cohort
-from human30.market import optimize_policy, simulate_multi_shop_market
+from human30.market import MAX_POLICY_EVALUATIONS, optimize_policy, simulate_multi_shop_market
 from human30.prompt_compiler import compile_prompt
 from human30.simulator import interrogate_character, run_multi_simulation, simulate_scene
 
@@ -39,13 +39,15 @@ MAX_SIMULATION_ROUNDS = MAX_ENVIRONMENT_ROUNDS
 MAX_MARKET_ITERATIONS = 50
 MAX_SHOPS = 64
 MAX_POLICY_GRID_VALUES = 32
-MAX_POLICY_EVALUATIONS = 4_096
 MAX_POLICY_TICKS = 10
 MAX_POLICY_ROUNDS = 10
 REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
 RESPONSE_WRITE_TIMEOUT_SECONDS = 5.0
 REQUEST_BODY_READ_CHUNK_SIZE = 64 * 1024
 STUDIO_REQUEST_QUEUE_SIZE = 128
+VALID_PROVIDERS = frozenset({"engine", "openai", "anthropic", "openrouter", "ollama"})
+VALID_STAGE_IDS = frozenset(item["id"] for item in list_stages())
+VALID_SCENARIO_IDS = frozenset(item["id"] for item in list_scenarios())
 
 
 def _reject_json_constant(value: str) -> Any:
@@ -108,7 +110,19 @@ def _validate_policy_budget(body: dict[str, Any]) -> None:
         raise ValueError(f"policy grid contains at most {MAX_POLICY_EVALUATIONS} evaluations")
 
 
-def _parse_prior_votes(value: Any) -> dict[int, int]:
+def _validated_choice(value: Any, *, name: str, allowed: set[str] | frozenset[str], normalizer=None) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    normalized = normalizer(value.strip()) if normalizer is not None else value.strip()
+    if normalized not in allowed:
+        choices = ", ".join(sorted(allowed))
+        raise ValueError(f"{name} must be one of: {choices}")
+    return normalized
+
+
+def _parse_prior_votes(
+    value: Any, *, valid_ids: set[int] | None = None, max_votes: int = MAX_COHORT_SIZE,
+) -> dict[int, int]:
     if value is None:
         return {}
     if not isinstance(value, dict):
@@ -117,13 +131,17 @@ def _parse_prior_votes(value: Any) -> dict[int, int]:
         raise ValueError(f"prior_votes must contain at most {MAX_COHORT_SIZE} characters")
     parsed: dict[int, int] = {}
     for key, votes in value.items():
+        if not isinstance(key, str) or re.fullmatch(r"[1-9][0-9]*", key) is None:
+            raise ValueError("prior_votes character id must be a canonical decimal string")
         character_id = _bounded_int(
             key, name="prior_votes character id", minimum=1, maximum=MAX_COHORT_SIZE
         )
+        if valid_ids is not None and character_id not in valid_ids:
+            raise ValueError(f"prior_votes character id {character_id} is not in the cohort")
         if character_id in parsed:
             raise ValueError("prior_votes contains duplicate character ids")
         parsed[character_id] = _bounded_int(
-            votes, name="prior_votes value", minimum=0, maximum=MAX_COHORT_SIZE
+            votes, name="prior_votes value", minimum=0, maximum=max_votes
         )
     return parsed
 
@@ -184,8 +202,14 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             seed = _bounded_int(body.get("seed", 7), name="seed", minimum=0, maximum=MAX_SEED)
             count = _bounded_int(body.get("count", 30), name="count", minimum=2, maximum=100)
             age_mode = str(body.get("age_mode", "default"))
+            force = body.get("force", False)
+            if not isinstance(force, bool):
+                raise ValueError("force must be a boolean")
             cohort = generate_cohort(seed, count=count, age_mode=age_mode)
-            save_cohort(cohort, force=True)
+            try:
+                save_cohort(cohort, force=force)
+            except FileExistsError:
+                return 409, {"error": f"Seed {seed} already exists. Set force=true to regenerate it."}
             return 200, {
                 "cohort": cohort_analytics(cohort),
                 "seeds": list_seeds(),
@@ -193,18 +217,28 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
 
         if method == "POST" and path == "/api/simulate":
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
-            stage_id = str(body.get("stage_id", "S01"))
-            scenario_id = str(body.get("scenario_id", "SC01"))
+            stage_id = _validated_choice(
+                body.get("stage_id", "S01"), name="stage_id", allowed=VALID_STAGE_IDS, normalizer=str.upper,
+            )
+            scenario_id = _validated_choice(
+                body.get("scenario_id", "SC01"), name="scenario_id", allowed=VALID_SCENARIO_IDS, normalizer=str.upper,
+            )
             custom_stimulus = _optional_text(body.get("custom_stimulus"), name="custom_stimulus")
             custom_stage_text = _optional_text(body.get("custom_stage_text"), name="custom_stage_text")
             sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
             tick = _bounded_int(body.get("tick", 1), name="tick", minimum=1, maximum=MAX_SIMULATION_TICKS)
             runs = _bounded_int(body.get("runs", 1), name="runs", minimum=1, maximum=MAX_SIMULATION_RUNS)
-            provider = str(body.get("provider", "engine"))
-            model = body.get("model") or None
-            prior_votes = _parse_prior_votes(body.get("prior_votes"))
+            provider = _validated_choice(
+                body.get("provider", "engine"), name="provider", allowed=VALID_PROVIDERS, normalizer=str.lower,
+            )
+            model = _optional_text(body.get("model"), name="model")
 
             cohort = load_cohort(seed, auto_generate=True)
+            prior_votes = _parse_prior_votes(
+                body.get("prior_votes"),
+                valid_ids={int(character["id"]) for character in cohort["characters"]},
+                max_votes=len(cohort["characters"]),
+            )
             if runs > 1:
                 multi = run_multi_simulation(
                     cohort,
@@ -238,10 +272,16 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             char_id = _bounded_int(body.get("char_id", 9), name="char_id", minimum=1, maximum=MAX_COHORT_SIZE)
             question = str(body.get("question", "방금 왜 그렇게 행동했나요?"))
-            stage_id = str(body.get("stage_id", "S01"))
-            scenario_id = str(body.get("scenario_id", "SC01"))
-            provider = str(body.get("provider", "engine"))
-            model = body.get("model") or None
+            stage_id = _validated_choice(
+                body.get("stage_id", "S01"), name="stage_id", allowed=VALID_STAGE_IDS, normalizer=str.upper,
+            )
+            scenario_id = _validated_choice(
+                body.get("scenario_id", "SC01"), name="scenario_id", allowed=VALID_SCENARIO_IDS, normalizer=str.upper,
+            )
+            provider = _validated_choice(
+                body.get("provider", "engine"), name="provider", allowed=VALID_PROVIDERS, normalizer=str.lower,
+            )
+            model = _optional_text(body.get("model"), name="model")
             cohort = load_cohort(seed, auto_generate=True)
             res = interrogate_character(
                 cohort,
@@ -258,8 +298,12 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             char_id = _bounded_int(body.get("char_id", 9), name="char_id", minimum=1, maximum=MAX_COHORT_SIZE)
             axis = str(body.get("axis", "memory"))
-            stage_id = str(body.get("stage_id", "S01"))
-            scenario_id = str(body.get("scenario_id", "SC01"))
+            stage_id = _validated_choice(
+                body.get("stage_id", "S01"), name="stage_id", allowed=VALID_STAGE_IDS, normalizer=str.upper,
+            )
+            scenario_id = _validated_choice(
+                body.get("scenario_id", "SC01"), name="scenario_id", allowed=VALID_SCENARIO_IDS, normalizer=str.upper,
+            )
             sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
             cohort = load_cohort(seed, auto_generate=True)
             res = run_counterfactual(
@@ -386,8 +430,12 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
 
         if method == "POST" and path == "/api/prompt":
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
-            stage_id = str(body.get("stage_id", "S01"))
-            scenario_id = str(body.get("scenario_id", "SC01"))
+            stage_id = _validated_choice(
+                body.get("stage_id", "S01"), name="stage_id", allowed=VALID_STAGE_IDS, normalizer=str.upper,
+            )
+            scenario_id = _validated_choice(
+                body.get("scenario_id", "SC01"), name="scenario_id", allowed=VALID_SCENARIO_IDS, normalizer=str.upper,
+            )
             char_ids = body.get("char_ids")
             if char_ids is not None and not isinstance(char_ids, list):
                 raise ValueError("char_ids must be a JSON array")
@@ -451,7 +499,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     self.close_connection = True
 
     def _send_json(self, status: int, data: dict[str, Any]) -> None:
-        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps(data, ensure_ascii=True).encode("utf-8")
         self._send_bytes(status, "application/json; charset=utf-8", payload, cache_control="no-store")
 
     def _send_json_and_close(self, status: int, data: dict[str, Any]) -> None:
@@ -459,7 +507,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._send_json(status, data)
 
     def do_GET(self) -> None:
-        parsed = urlparse(self.path)
+        try:
+            parsed = urlparse(self.path)
+        except ValueError:
+            self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Invalid request target"})
+            return
         path = parsed.path
         if path in ("/", "/index.html"):
             index_file = WEB_DIR / "index.html"
@@ -473,7 +525,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Not found"})
 
     def do_POST(self) -> None:
-        parsed = urlparse(self.path)
+        try:
+            parsed = urlparse(self.path)
+        except ValueError:
+            self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Invalid request target"})
+            return
         path = parsed.path
         get_all = getattr(self.headers, "get_all", None)
         content_lengths = get_all("Content-Length") if callable(get_all) else [self.headers.get("Content-Length", "0")]
