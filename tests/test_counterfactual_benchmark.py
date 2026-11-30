@@ -10,4 +10,3 @@ def test_flagship_suite_covers_three_30_persona_counterfactuals():
     assert all(row["cohort_size"] == 30 for row in report["experiments"])
     assert all(row["checks"]["changed_rules"] for row in report["experiments"])
     assert all(row["runtime_seconds"] < row["max_runtime_seconds"] for row in report["experiments"])
-
