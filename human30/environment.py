@@ -19,6 +19,9 @@ from human30.generator import load_cohort
 
 
 MAX_COHORT_SIZE = 100
+MAX_ENVIRONMENT_ROUNDS = 20
+MAX_ENVIRONMENT_TICKS = 100
+MAX_SOCIAL_GRAPH_INPUT_KEYS = 256
 MAX_SOCIAL_GRAPH_INPUT_NEIGHBORS = 1_024
 
 
@@ -44,6 +47,20 @@ def _persona_id(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("persona id must be an integer") from exc
+
+
+def _bounded_count(value: Any, *, name: str, maximum: int) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if parsed < 1 or parsed > maximum:
+        raise ValueError(f"{name} must be between 1 and {maximum}")
+    return parsed
 
 
 def _validate_cohort(cohort: Mapping[str, Any]) -> None:
@@ -165,8 +182,8 @@ class EnvironmentRules:
             "unit_cost": min(1_000_000_000.0, max(0.0, _number(merged["unit_cost"], 100.0))),
             "shelf_life_hours": max(1, min(10_000, int(_number(merged["shelf_life_hours"], 72)))),
             "shelf_stage_hours": max(1, min(10_000, int(_number(merged["shelf_stage_hours"], 24)))),
-            "max_rounds": max(1, min(20, int(_number(merged["max_rounds"], 4)))),
-            "ticks": max(1, min(10_000, int(_number(merged["ticks"], 1)))),
+            "max_rounds": max(1, min(MAX_ENVIRONMENT_ROUNDS, int(_number(merged["max_rounds"], 4)))),
+            "ticks": max(1, min(MAX_ENVIRONMENT_TICKS, int(_number(merged["ticks"], 1)))),
         }
         return cls(**bounded)
 
@@ -279,7 +296,9 @@ def _normalise_social_graph(ids: Iterable[int], social_graph: Mapping[int | str,
     """Keep a caller supplied graph bounded to the simulated cohort."""
     allowed = {int(item) for item in ids}
     graph = {persona_id: set() for persona_id in sorted(allowed)}
-    for raw_key, raw_neighbors in social_graph.items():
+    for key_index, (raw_key, raw_neighbors) in enumerate(social_graph.items()):
+        if key_index >= MAX_SOCIAL_GRAPH_INPUT_KEYS:
+            break
         try:
             if isinstance(raw_key, bool):
                 raise ValueError
@@ -648,8 +667,10 @@ def simulate_environment(
     cohort_seed = int(seed if seed is not None else cohort.get("seed", 1))
     config = rules if isinstance(rules, EnvironmentRules) else EnvironmentRules.from_mapping(rules)
     if rounds is not None:
+        rounds = _bounded_count(rounds, name="rounds", maximum=MAX_ENVIRONMENT_ROUNDS)
         config = EnvironmentRules.from_mapping({**config.as_dict(), "max_rounds": rounds})
     if ticks is not None:
+        ticks = _bounded_count(ticks, name="ticks", maximum=MAX_ENVIRONMENT_TICKS)
         config = EnvironmentRules.from_mapping({**config.as_dict(), "ticks": ticks})
     states = build_judgment_states(cohort, seed=cohort_seed)
     ids = [int(state["persona_id"]) for state in states]
@@ -951,6 +972,8 @@ def run_environment_counterfactual(*args: Any, **kwargs: Any) -> dict[str, Any]:
 __all__ = [
     "DEFAULT_RULES",
     "EnvironmentRules",
+    "MAX_ENVIRONMENT_ROUNDS",
+    "MAX_ENVIRONMENT_TICKS",
     "attribute_failures",
     "build_judgment_states",
     "compare_environments",

@@ -25,6 +25,41 @@ def test_same_seed_generation_is_reproducible_under_concurrent_calls():
     assert len(character_payloads) == 1
 
 
+def test_same_environment_is_reproducible_under_concurrent_calls():
+    expected = simulate_environment(1, sim_seed=77, rounds=4, ticks=2)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(
+            pool.map(lambda _: simulate_environment(1, sim_seed=77, rounds=4, ticks=2), range(16))
+        )
+
+    assert all(result == expected for result in results)
+
+
+def test_direct_simulation_and_policy_workloads_have_bounded_limits():
+    with pytest.raises(ValueError, match="ticks must be between 1 and 100"):
+        simulate_environment(1, ticks=101)
+    with pytest.raises(ValueError, match="ticks must be between 1 and 10"):
+        optimize_policy(1, price_grid=[100], urgency_markdowns=[0], warranty_grid=[0], ticks=11)
+
+
+def test_social_graph_key_iteration_is_bounded():
+    class EndlessGraph(dict):
+        def __init__(self):
+            super().__init__()
+            self.seen = 0
+
+        def items(self):
+            for index in range(100_000):
+                self.seen += 1
+                yield index, []
+
+    graph = EndlessGraph()
+    result = simulate_environment(1, rounds=1, ticks=1, social_graph=graph)
+
+    assert result["cohort_size"] == 30
+    assert graph.seen == 257
+
+
 def test_environment_caps_custom_cohorts_and_bounded_graph_inputs():
     oversized = {"seed": 1, "characters": [{"id": index} for index in range(101)]}
     with pytest.raises(ValueError, match="at most 100"):
@@ -62,3 +97,19 @@ def test_empty_policy_grid_is_rejected_before_default_expansion():
     )
     assert status == 400
     assert "at least one" in response["error"]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/prompt", {"seed": -1}),
+        ("/api/prompt", {"char_ids": [float("inf")]}),
+        ("/api/interrogate", {"seed": float("inf")}),
+        ("/api/counterfactual", {"sim_seed": float("inf")}),
+    ],
+)
+def test_studio_rejects_non_finite_and_out_of_range_ids(path, body):
+    status, response = dispatch_api("POST", path, body)
+
+    assert status == 400
+    assert "integer" in response["error"] or "between" in response["error"]

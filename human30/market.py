@@ -25,6 +25,22 @@ from human30.generator import load_cohort
 MAX_SHOPS = 64
 MAX_POLICY_GRID_VALUES = 32
 MAX_POLICY_EVALUATIONS = 4_096
+MAX_POLICY_ROUNDS = 10
+MAX_POLICY_TICKS = 10
+
+
+def _bounded_policy_count(value: Any, *, name: str, maximum: int) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if parsed < 1 or parsed > maximum:
+        raise ValueError(f"{name} must be between 1 and {maximum}")
+    return parsed
 
 
 def _float_grid(values: Iterable[Any] | None, default: Sequence[float]) -> list[float]:
@@ -277,6 +293,8 @@ def optimize_policy(
     ticks: int = 2,
 ) -> dict[str, Any]:
     """Sweep policy levers and return the profit/trust Pareto frontier."""
+    rounds = _bounded_policy_count(rounds, name="rounds", maximum=MAX_POLICY_ROUNDS)
+    ticks = _bounded_policy_count(ticks, name="ticks", maximum=MAX_POLICY_TICKS)
     base = base_rules.as_dict() if isinstance(base_rules, EnvironmentRules) else dict(base_rules or {})
     config = EnvironmentRules.from_mapping(base)
     price_values = _float_grid(price_grid if price_grid is not None else prices, (config.base_price * 0.85, config.base_price, config.base_price * 1.15))

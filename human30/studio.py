@@ -15,7 +15,14 @@ from urllib.parse import urlparse
 from human30.cards import cohort_analytics, one_liner, render_card
 from human30.catalog import list_scenarios, list_stages
 from human30.counterfactual import AXIS_DESCRIPTIONS, run_counterfactual
-from human30.environment import DEFAULT_RULES, compare_environments, simulate_environment
+from human30.environment import (
+    DEFAULT_RULES,
+    MAX_COHORT_SIZE,
+    MAX_ENVIRONMENT_ROUNDS,
+    MAX_ENVIRONMENT_TICKS,
+    compare_environments,
+    simulate_environment,
+)
 from human30.generator import generate_cohort, list_seeds, load_cohort, save_cohort
 from human30.market import optimize_policy, simulate_multi_shop_market
 from human30.prompt_compiler import compile_prompt
@@ -24,8 +31,8 @@ from human30.simulator import interrogate_character, run_multi_simulation, simul
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_REQUEST_BYTES = 1_048_576
 MAX_SEED = 2**31 - 1
-MAX_SIMULATION_TICKS = 100
-MAX_SIMULATION_ROUNDS = 20
+MAX_SIMULATION_TICKS = MAX_ENVIRONMENT_TICKS
+MAX_SIMULATION_ROUNDS = MAX_ENVIRONMENT_ROUNDS
 MAX_MARKET_ITERATIONS = 50
 MAX_SHOPS = 64
 MAX_POLICY_GRID_VALUES = 32
@@ -177,7 +184,7 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
 
         if method == "POST" and path == "/api/interrogate":
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
-            char_id = int(body.get("char_id", 9))
+            char_id = _bounded_int(body.get("char_id", 9), name="char_id", minimum=1, maximum=MAX_COHORT_SIZE)
             question = str(body.get("question", "방금 왜 그렇게 행동했나요?"))
             stage_id = str(body.get("stage_id", "S01"))
             scenario_id = str(body.get("scenario_id", "SC01"))
@@ -197,11 +204,11 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
 
         if method == "POST" and path == "/api/counterfactual":
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
-            char_id = int(body.get("char_id", 9))
+            char_id = _bounded_int(body.get("char_id", 9), name="char_id", minimum=1, maximum=MAX_COHORT_SIZE)
             axis = str(body.get("axis", "memory"))
             stage_id = str(body.get("stage_id", "S01"))
             scenario_id = str(body.get("scenario_id", "SC01"))
-            sim_seed = int(body.get("sim_seed", 42))
+            sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
             cohort = load_cohort(seed, auto_generate=True)
             res = run_counterfactual(
                 cohort,
@@ -326,12 +333,17 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             return 200, {"mode": "optimizer", "result": result, "pareto_frontier": result["pareto_frontier"]}
 
         if method == "POST" and path == "/api/prompt":
-            seed = int(body.get("seed", 1))
+            seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             stage_id = str(body.get("stage_id", "S01"))
             scenario_id = str(body.get("scenario_id", "SC01"))
             char_ids = body.get("char_ids")
             if isinstance(char_ids, list):
-                char_ids = [int(x) for x in char_ids]
+                if len(char_ids) > MAX_COHORT_SIZE:
+                    raise ValueError(f"char_ids must contain at most {MAX_COHORT_SIZE} values")
+                char_ids = [
+                    _bounded_int(value, name="char_id", minimum=1, maximum=MAX_COHORT_SIZE)
+                    for value in char_ids
+                ]
             else:
                 char_ids = None
             custom_stimulus = body.get("custom_stimulus") or None
