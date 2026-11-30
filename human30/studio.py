@@ -477,7 +477,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     if timeout <= 0:
                         self._send_json_and_close(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
                         return
-                    self.connection.settimeout(timeout)
+                    try:
+                        self.connection.settimeout(timeout)
+                    except OSError:
+                        self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Request body read failed"})
+                        return
                     try:
                         chunk = self.rfile.read(min(remaining, REQUEST_BODY_READ_CHUNK_SIZE))
                     except socket.timeout:

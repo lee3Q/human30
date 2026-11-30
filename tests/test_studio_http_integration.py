@@ -304,6 +304,47 @@ def test_http_reports_body_read_oserror_and_restores_socket_timeout():
     assert handler.close_connection is True
 
 
+def test_http_reports_socket_timeout_setup_failure():
+    class Body:
+        def read(self, _length):
+            return b"{}"
+
+    class FailingConnection:
+        def __init__(self):
+            self.calls = 0
+
+        def gettimeout(self):
+            return 3.0
+
+        def settimeout(self, _value):
+            self.calls += 1
+            if self.calls == 1:
+                raise OSError("peer socket is closed")
+
+    class FakeHandler:
+        path = "/api/environment"
+        headers = {"Content-Length": "2"}
+        rfile = Body()
+        connection = FailingConnection()
+        close_connection = False
+
+        def __init__(self):
+            self.responses = []
+
+        def _send_json(self, status, data):
+            self.responses.append((status, data))
+
+        def _send_json_and_close(self, status, data):
+            self.close_connection = True
+            self._send_json(status, data)
+
+    handler = FakeHandler()
+    StudioRequestHandler.do_POST(handler)
+
+    assert handler.responses == [(400, {"error": "Request body read failed"})]
+    assert handler.close_connection is True
+
+
 def test_http_rejects_nonstandard_json_constants_and_duplicate_keys(studio_base_url):
     parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
     assert parsed
@@ -311,6 +352,8 @@ def test_http_rejects_nonstandard_json_constants_and_duplicate_keys(studio_base_
 
     for raw_body in (
         b'{"prior_votes":{"9":NaN}}',
+        b'{"prior_votes":{"9":Infinity}}',
+        b'{"prior_votes":{"9":-Infinity}}',
         b'{"seed":1,"seed":2}',
     ):
         connection = HTTPConnection(host, port, timeout=5)
