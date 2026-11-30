@@ -63,6 +63,21 @@ def _bounded_count(value: Any, *, name: str, maximum: int) -> int:
     return parsed
 
 
+def _bounded_rule_integer(value: Any, *, name: str, default: int, minimum: int, maximum: int) -> int:
+    """Parse integer-valued rules without silently truncating fractional input."""
+    if value is None:
+        value = default
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    return max(minimum, min(maximum, parsed))
+
+
 def _validate_cohort(cohort: Mapping[str, Any]) -> None:
     """Reject malformed customer records before they enter the simulator."""
     characters = cohort.get("characters")
@@ -166,7 +181,9 @@ class EnvironmentRules:
             "base_price": min(1_000_000_000.0, max(0.01, _number(merged["base_price"], 100.0))),
             "fee_rate": _clamp(_number(merged["fee_rate"], 0.08), 0.0, 1.0),
             "warranty_enforcement": _clamp(_number(merged["warranty_enforcement"], 0.35)),
-            "warranty_months": max(0, min(120, int(_number(merged["warranty_months"], 1)))),
+            "warranty_months": _bounded_rule_integer(
+                merged["warranty_months"], name="warranty_months", default=1, minimum=0, maximum=120,
+            ),
             "urgency_markdown": _clamp(_number(merged["urgency_markdown"], 0.0)),
             "dynamic_pricing": max(-0.5, min(0.8, _number(merged["dynamic_pricing"], 0.0))),
             "certified_quality": _as_bool(merged["certified_quality"], True),
@@ -180,10 +197,18 @@ class EnvironmentRules:
             "maroo_fee_fixed": min(1_000_000_000.0, max(0.0, _number(merged["maroo_fee_fixed"], 210.0))),
             "storage_cost_rate": _clamp(_number(merged["storage_cost_rate"], 0.005)),
             "unit_cost": min(1_000_000_000.0, max(0.0, _number(merged["unit_cost"], 100.0))),
-            "shelf_life_hours": max(1, min(10_000, int(_number(merged["shelf_life_hours"], 72)))),
-            "shelf_stage_hours": max(1, min(10_000, int(_number(merged["shelf_stage_hours"], 24)))),
-            "max_rounds": max(1, min(MAX_ENVIRONMENT_ROUNDS, int(_number(merged["max_rounds"], 4)))),
-            "ticks": max(1, min(MAX_ENVIRONMENT_TICKS, int(_number(merged["ticks"], 1)))),
+            "shelf_life_hours": _bounded_rule_integer(
+                merged["shelf_life_hours"], name="shelf_life_hours", default=72, minimum=1, maximum=10_000,
+            ),
+            "shelf_stage_hours": _bounded_rule_integer(
+                merged["shelf_stage_hours"], name="shelf_stage_hours", default=24, minimum=1, maximum=10_000,
+            ),
+            "max_rounds": _bounded_rule_integer(
+                merged["max_rounds"], name="max_rounds", default=4, minimum=1, maximum=MAX_ENVIRONMENT_ROUNDS,
+            ),
+            "ticks": _bounded_rule_integer(
+                merged["ticks"], name="ticks", default=1, minimum=1, maximum=MAX_ENVIRONMENT_TICKS,
+            ),
         }
         return cls(**bounded)
 

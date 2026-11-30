@@ -52,6 +52,12 @@ def test_multi_shop_market_rejects_non_finite_shop_inputs_and_oversized_markets(
         simulate_multi_shop_market(1, shops=[{"shop_id": str(index)} for index in range(65)])
 
 
+def test_multi_shop_market_rejects_fractional_and_boolean_iteration_limits():
+    for invalid in (1.5, True, 0):
+        with pytest.raises(ValueError, match="max_iterations"):
+            simulate_multi_shop_market(1, max_iterations=invalid)
+
+
 def test_policy_optimizer_returns_requested_grid_and_pareto_rows():
     result = optimize_policy(
         1,
@@ -77,6 +83,18 @@ def test_policy_optimizer_caps_direct_grid_expansion():
             warranty_grid=range(5),
             ticks=1,
         )
+
+
+def test_policy_optimizer_reports_the_bounded_price_it_evaluates():
+    result = optimize_policy(
+        1,
+        price_grid=[-5, 2_000_000_000],
+        urgency_markdowns=[0],
+        warranty_grid=[0],
+        ticks=1,
+    )
+
+    assert [row["policy"]["base_price"] for row in result["evaluations"]] == [0.01, 1_000_000_000.0]
 
 
 def test_studio_market_and_optimizer_routes_return_reproducible_payloads():

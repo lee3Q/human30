@@ -27,6 +27,7 @@ MAX_POLICY_GRID_VALUES = 32
 MAX_POLICY_EVALUATIONS = 4_096
 MAX_POLICY_ROUNDS = 10
 MAX_POLICY_TICKS = 10
+MAX_MARKET_ITERATIONS = 50
 
 
 def _bounded_policy_count(value: Any, *, name: str, maximum: int) -> int:
@@ -178,7 +179,10 @@ def simulate_multi_shop_market(
     states = build_judgment_states(cohort_or_seed, seed=seed)
     prices = {str(shop["shop_id"]): _shop_price(shop, config) for shop in normalized}
     price_history: list[dict[str, float]] = []
-    for iteration in range(max(1, min(50, int(max_iterations)))):
+    max_iterations = _bounded_policy_count(
+        max_iterations, name="max_iterations", maximum=MAX_MARKET_ITERATIONS,
+    )
+    for iteration in range(max_iterations):
         price_history.append(dict(prices))
         shares = {shop_id: 0 for shop_id in prices}
         choices: dict[int, str | None] = {}
@@ -297,7 +301,13 @@ def optimize_policy(
     ticks = _bounded_policy_count(ticks, name="ticks", maximum=MAX_POLICY_TICKS)
     base = base_rules.as_dict() if isinstance(base_rules, EnvironmentRules) else dict(base_rules or {})
     config = EnvironmentRules.from_mapping(base)
-    price_values = _float_grid(price_grid if price_grid is not None else prices, (config.base_price * 0.85, config.base_price, config.base_price * 1.15))
+    raw_price_values = _float_grid(
+        price_grid if price_grid is not None else prices,
+        (config.base_price * 0.85, config.base_price, config.base_price * 1.15),
+    )
+    # Keep the reported policy identical to the value consumed by
+    # EnvironmentRules, which bounds base_price to this interval.
+    price_values = sorted({round(max(0.01, min(1_000_000_000.0, value)), 6) for value in raw_price_values})
     urgency_values = _float_grid(urgency_markdowns, (0.0, 0.08, 0.16))
     warranty_values = _float_grid(warranty_grid if warranty_grid is not None else warranty_enforcements, (0.2, 0.55, 0.9))
     evaluation_count = len(price_values) * len(urgency_values) * len(warranty_values)

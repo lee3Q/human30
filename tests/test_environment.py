@@ -234,6 +234,11 @@ class EnvironmentLabTests(unittest.TestCase):
         self.assertEqual(result["economy"]["storage_cost"], 45.0)
         self.assertEqual(result["economy"]["expiry_total_loss"], 3_000.0)
 
+    def test_integer_environment_rules_reject_fractional_values(self):
+        for name in ("warranty_months", "shelf_life_hours", "shelf_stage_hours", "max_rounds", "ticks"):
+            with self.assertRaisesRegex(ValueError, name):
+                simulate_environment(1, rules={name: 1.5})
+
 
 if __name__ == "__main__":
     unittest.main()
