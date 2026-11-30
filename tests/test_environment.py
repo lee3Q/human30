@@ -120,6 +120,9 @@ class EnvironmentLabTests(unittest.TestCase):
             simulate_environment({"seed": 1, "characters": [{"id": 1}, {"id": 1}]})
         with self.assertRaisesRegex(ValueError, "persona id must be an integer"):
             simulate_environment({"seed": 1, "characters": [{"id": "unknown"}]})
+        for persona_id in (0, -1, 101):
+            with self.assertRaisesRegex(ValueError, "persona id must be between 1 and 100"):
+                simulate_environment({"seed": 1, "characters": [{"id": persona_id}]})
 
     def test_studio_rejects_non_object_json_body_and_expensive_policy_grid(self):
         status, response = dispatch_api("POST", "/api/environment", [])

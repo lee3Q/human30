@@ -431,7 +431,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if len(content_lengths) != 1:
             self._send_json(400, {"error": "Multiple Content-Length headers are not supported"})
             return
-        if self.headers.get("Transfer-Encoding"):
+        if "Transfer-Encoding" in self.headers:
             self._send_json(400, {"error": "Transfer-Encoding requests are not supported"})
             return
         raw_length = content_lengths[0]

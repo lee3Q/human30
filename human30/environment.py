@@ -122,6 +122,10 @@ def _validate_cohort(cohort: Mapping[str, Any]) -> None:
         if not isinstance(character, Mapping):
             raise ValueError(f"cohort character {index} must be an object")
         persona_id = _persona_id(character.get("id"))
+        if not 1 <= persona_id <= MAX_COHORT_SIZE:
+            raise ValueError(
+                f"persona id must be between 1 and {MAX_COHORT_SIZE}"
+            )
         if persona_id in seen:
             raise ValueError(f"duplicate persona id: {persona_id}")
         seen.add(persona_id)
