@@ -10,6 +10,7 @@ from pathlib import Path
 from human30.cards import cohort_analytics, one_liner, render_card
 from human30.catalog import list_scenarios, list_stages
 from human30.counterfactual import run_counterfactual
+from human30.environment import compare_environments, simulate_environment
 from human30.generator import generate_cohort, load_cohort, save_cohort
 from human30.prompt_compiler import compile_prompt
 from human30.simulator import interrogate_character, run_multi_simulation, simulate_scene
@@ -203,6 +204,59 @@ def _cmd_counterfactual(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rules_from_args(args: argparse.Namespace, path_attr: str) -> dict[str, object]:
+    path = getattr(args, path_attr, None)
+    values: dict[str, object] = {}
+    if path:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError(f"{path} must contain a JSON object")
+        values.update(payload)
+    for key in (
+        "fee_rate", "warranty_enforcement", "urgency_markdown", "dynamic_pricing",
+        "hidden_defect_rate", "word_of_mouth_rate", "max_rounds", "ticks",
+    ):
+        value = getattr(args, f"{path_attr}_{key}", None)
+        if value is not None:
+            values[key] = value
+    return values
+
+
+def _cmd_environment(args: argparse.Namespace) -> int:
+    baseline = _rules_from_args(args, "baseline")
+    intervention = _rules_from_args(args, "intervention")
+    if args.compare:
+        result = compare_environments(
+            args.seed,
+            baseline_rules=baseline,
+            intervention_rules=intervention,
+            sim_seed=args.sim_seed,
+            rounds=args.rounds,
+            ticks=args.ticks,
+        )
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            diff = result["diff"]
+            print(f"=== Codbeing × Human30 환경 반사실 비교 (Seed {result['seed']} · Sim {result['sim_seed']}) ===")
+            print(f"정착률: {result['baseline']['settlement_rate']:.3f} → {result['intervention']['settlement_rate']:.3f} (Δ {diff['settlement_rate_delta']:+.3f})")
+            print(f"개인 결과 전환: {len(diff['persona_flips'])}명 · 주요 실패 원인: {result['causal_failure_attribution']['primary_failure'] or '없음'}")
+            for item in result["minimal_rule_adjustments"]:
+                print(f"  제안: {item['rule']} {item['adjustment']:+g} — {item['reason']}")
+        return 0
+    result = simulate_environment(
+        args.seed, rules=baseline, sim_seed=args.sim_seed, rounds=args.rounds, ticks=args.ticks,
+    )
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"=== Codbeing × Human30 환경 시뮬레이션 (Seed {result['seed']} · {result['ticks'][-1]['tick']} ticks) ===")
+        print(f"정착률: {result['settlement_rate']:.3f} ({result['settlement_count']}/{result['cohort_size']}) · 실패: {result['failure_count']}")
+        print(f"정보 비대칭: certified={result['rules']['certified_quality']} · hidden defects={result['hidden_defect_count']}")
+        print(f"실패 원인: {result['causal_failure_attribution']['by_reason']}")
+    return 0
+
+
 def _cmd_prompt(args: argparse.Namespace) -> int:
     char_ids = [int(x.strip()) for x in args.chars.split(",") if x.strip()] if args.chars else None
     res = compile_prompt(
@@ -301,6 +355,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_cf.add_argument("--scenario", default="SC01")
     p_cf.add_argument("--json", action="store_true")
     p_cf.set_defaults(func=_cmd_counterfactual)
+
+    p_env = sub.add_parser(
+        "environment", aliases=("env", "environment-sim"),
+        help="Codbeing × Human30 다중 라운드 제안·시장 환경 시뮬레이션 및 A/B 반사실 비교",
+    )
+    p_env.add_argument("--seed", type=int, default=1)
+    p_env.add_argument("--sim-seed", type=int, default=42)
+    p_env.add_argument("--rounds", type=int, default=None, help="협상 라운드 수")
+    p_env.add_argument("--ticks", type=int, default=None, help="시장 tick 수")
+    p_env.add_argument("--compare", action="store_true", help="Baseline A와 Intervention B를 비교")
+    p_env.add_argument("--json", action="store_true")
+    p_env.add_argument("--baseline-json", dest="baseline", default=None, help="Baseline 규칙 JSON 파일")
+    p_env.add_argument("--intervention-json", dest="intervention", default=None, help="Intervention 규칙 JSON 파일")
+    for prefix in ("baseline", "intervention"):
+        p_env.add_argument(f"--{prefix}-fee-rate", dest=f"{prefix}_fee_rate", type=float, default=None)
+        p_env.add_argument(f"--{prefix}-warranty-enforcement", dest=f"{prefix}_warranty_enforcement", type=float, default=None)
+        p_env.add_argument(f"--{prefix}-urgency-markdown", dest=f"{prefix}_urgency_markdown", type=float, default=None)
+        p_env.add_argument(f"--{prefix}-dynamic-pricing", dest=f"{prefix}_dynamic_pricing", type=float, default=None)
+        p_env.add_argument(f"--{prefix}-hidden-defect-rate", dest=f"{prefix}_hidden_defect_rate", type=float, default=None)
+        p_env.add_argument(f"--{prefix}-word-of-mouth-rate", dest=f"{prefix}_word_of_mouth_rate", type=float, default=None)
+        p_env.add_argument(f"--{prefix}-max-rounds", dest=f"{prefix}_max_rounds", type=int, default=None)
+        p_env.add_argument(f"--{prefix}-ticks", dest=f"{prefix}_ticks", type=int, default=None)
+    p_env.set_defaults(func=_cmd_environment)
 
     p_pr = sub.add_parser("prompt", help="Claude/ChatGPT/Gemini용 포터블 프롬프트 번들 생성")
     p_pr.add_argument("--seed", type=int, default=1)

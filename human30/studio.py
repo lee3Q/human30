@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from human30.cards import cohort_analytics, one_liner, render_card
 from human30.catalog import list_scenarios, list_stages
 from human30.counterfactual import AXIS_DESCRIPTIONS, run_counterfactual
+from human30.environment import DEFAULT_RULES, compare_environments, simulate_environment
 from human30.generator import generate_cohort, list_seeds, load_cohort, save_cohort
 from human30.prompt_compiler import compile_prompt
 from human30.simulator import interrogate_character, run_multi_simulation, simulate_scene
@@ -30,6 +31,7 @@ def get_meta() -> dict[str, Any]:
         "stages": list_stages(),
         "scenarios": list_scenarios(),
         "axes": list(AXIS_DESCRIPTIONS.values()),
+        "environment_rules": dict(DEFAULT_RULES),
         "providers": [
             {"id": "engine", "label": "Built-in Psych Engine (즉시 실행 · 무료/오프라인)", "available": True},
             {"id": "openai", "label": "OpenAI API (OPENAI_API_KEY)", "available": bool(os.environ.get("OPENAI_API_KEY"))},
@@ -157,6 +159,38 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
                 sim_seed=sim_seed,
             )
             return 200, res
+
+        if method == "POST" and path in ("/api/environment", "/api/environment/simulate", "/api/environment/compare"):
+            seed = int(body.get("seed", 1))
+            sim_seed = int(body.get("sim_seed", 42))
+            rounds = body.get("rounds")
+            ticks = body.get("ticks")
+            baseline = body.get("baseline_rules", body.get("baseline", {}))
+            intervention = body.get("intervention_rules", body.get("intervention", {}))
+            if baseline is None:
+                baseline = {}
+            if intervention is None:
+                intervention = {}
+            if not isinstance(baseline, dict) or not isinstance(intervention, dict):
+                return 400, {"error": "baseline_rules and intervention_rules must be JSON objects"}
+            is_compare = path.endswith("compare") or bool(body.get("compare")) or bool(intervention)
+            if is_compare:
+                result = compare_environments(
+                    seed, baseline_rules=baseline, intervention_rules=intervention,
+                    sim_seed=sim_seed, rounds=int(rounds) if rounds is not None else None,
+                    ticks=int(ticks) if ticks is not None else None,
+                )
+                return 200, {
+                    "mode": "compare", "result": result, "diff": result["diff"],
+                    "causal_failure_attribution": result["causal_failure_attribution"],
+                    "minimal_rule_adjustments": result["minimal_rule_adjustments"],
+                }
+            result = simulate_environment(
+                seed, rules=baseline, sim_seed=sim_seed,
+                rounds=int(rounds) if rounds is not None else None,
+                ticks=int(ticks) if ticks is not None else None,
+            )
+            return 200, {"mode": "single", "result": result}
 
         if method == "POST" and path == "/api/prompt":
             seed = int(body.get("seed", 1))

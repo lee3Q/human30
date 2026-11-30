@@ -452,6 +452,7 @@
       <button class="tab-btn" onclick="switchTab('sim')">02. 무대 시뮬레이터 & 4-렌즈</button>
       <button class="tab-btn" onclick="switchTab('cf')">03. 반사실적 단일축 실험실</button>
       <button class="tab-btn" onclick="switchTab('prompt')">04. 포터블 프롬프트 번들</button>
+      <button class="tab-btn" onclick="switchTab('environment')">05. Codbeing × Human30 환경 Lab</button>
     </div>
 
     <div class="seed-bar">
@@ -639,6 +640,25 @@
         <pre class="clinical-pre" id="promptBundlePre" style="max-height:620px;overflow-y:auto;margin-top:14px;"></pre>
       </div>
     </section>
+
+    <!-- TAB 5: CODBEING x HUMAN30 ENVIRONMENT LAB -->
+    <section id="tab-environment" class="tab-pane">
+      <div class="panel">
+        <div class="panel-title">
+          <span>Codbeing × Human30 다중 라운드 Agent Environment Lab</span>
+          <span style="font-size:12px;color:var(--text-muted);">제안 · Counter-Offer · 거절 · 정보 비대칭 · 시장 규칙 반사실</span>
+        </div>
+        <div class="sim-controls">
+          <div class="control-group"><label>Simulation Seed</label><input id="envSimSeed" type="number" value="42" /></div>
+          <div class="control-group"><label>Negotiation Rounds</label><input id="envRounds" type="number" min="1" max="20" value="4" /></div>
+          <div class="control-group"><label>Market Ticks</label><input id="envTicks" type="number" min="1" max="20" value="2" /></div>
+          <div class="control-group"><label>Baseline Fee</label><input id="envBaseFee" type="number" min="0" max="1" step="0.01" value="0.08" /></div>
+          <div class="control-group"><label>Intervention Fee</label><input id="envAltFee" type="number" min="0" max="1" step="0.01" value="0.04" /></div>
+        </div>
+        <button class="btn btn-primary" onclick="runEnvironmentLab()">⚡ Baseline A × Intervention B 실행</button>
+      </div>
+      <div id="environmentResultArea"></div>
+    </section>
   </div>
 
   <script>
@@ -662,7 +682,7 @@
       document.querySelectorAll(".tab-pane").forEach(el => el.classList.remove("active"));
       document.querySelectorAll(".tab-btn").forEach(el => el.classList.remove("active"));
       document.getElementById(`tab-${name}`).classList.add("active");
-      const idx = { cohort: 0, sim: 1, cf: 2, prompt: 3 }[name];
+      const idx = { cohort: 0, sim: 1, cf: 2, prompt: 3, environment: 4 }[name];
       document.querySelectorAll(".tab-btn")[idx].classList.add("active");
       if (name === "sim" && !CURRENT_SCENE) {
         runSimulation(1);
@@ -672,6 +692,9 @@
       }
       if (name === "prompt" && !document.getElementById("promptBundlePre").textContent) {
         compilePromptBundle();
+      }
+      if (name === "environment" && !document.getElementById("environmentResultArea").innerHTML) {
+        runEnvironmentLab();
       }
     }
 
@@ -1150,6 +1173,41 @@
         label.textContent = "클립보드에 복사되었습니다!";
       } catch (_error) {
         label.textContent = "클립보드에 복사하지 못했습니다. 아래 프롬프트 본문을 직접 선택해 복사하거나 브라우저 설정을 확인한 뒤 다시 시도하세요.";
+      }
+    }
+
+    async function runEnvironmentLab() {
+      const resultArea = document.getElementById("environmentResultArea");
+      resultArea.innerHTML = '<div class="panel">환경을 실행하는 중...</div>';
+      try {
+        const response = await api("POST", "/api/environment", {
+          seed: CURRENT_SEED,
+          sim_seed: Number(document.getElementById("envSimSeed").value || 42),
+          rounds: Number(document.getElementById("envRounds").value || 4),
+          ticks: Number(document.getElementById("envTicks").value || 2),
+          compare: true,
+          baseline_rules: { fee_rate: Number(document.getElementById("envBaseFee").value || 0.08) },
+          intervention_rules: { fee_rate: Number(document.getElementById("envAltFee").value || 0.04), warranty_enforcement: 0.6, urgency_markdown: 0.05 },
+        });
+        const result = response.result;
+        const diff = result.diff;
+        const flips = diff.persona_flips.slice(0, 12).map(row => `<div class="p-row"><strong>#${String(row.persona_id).padStart(2, "0")}</strong> ${row.segment} · ${row.why}</div>`).join("") || '<div class="p-row">결과 전환 없음</div>';
+        resultArea.innerHTML = `
+          <div class="panel">
+            <div class="panel-title"><span>Counterfactual Diff</span><span>Seed ${result.seed} · sim ${result.sim_seed}</span></div>
+            <div class="chips">
+              <span class="chip">정착률 ${result.baseline.settlement_rate} → ${result.intervention.settlement_rate}</span>
+              <span class="chip">Δ ${diff.settlement_rate_delta >= 0 ? "+" : ""}${diff.settlement_rate_delta}</span>
+              <span class="chip">전환 ${diff.persona_flips.length}명</span>
+              <span class="chip">주요 실패 ${result.causal_failure_attribution.primary_failure || "없음"}</span>
+            </div>
+            <h4 style="margin:14px 0 6px;color:var(--amber);">Persona-level causal flips</h4>
+            <div class="participant-list">${flips}</div>
+            <h4 style="margin:14px 0 6px;color:var(--cyan);">Minimal rule adjustments</h4>
+            <pre class="clinical-pre">${JSON.stringify(result.minimal_rule_adjustments, null, 2)}</pre>
+          </div>`;
+      } catch (error) {
+        resultArea.innerHTML = `<div class="panel" role="alert" style="color:var(--crimson);">환경 실행 실패: ${error.message}</div>`;
       }
     }
 
