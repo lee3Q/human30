@@ -43,6 +43,7 @@ MAX_POLICY_TICKS = 10
 MAX_POLICY_ROUNDS = 10
 REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
 REQUEST_BODY_READ_CHUNK_SIZE = 64 * 1024
+STUDIO_REQUEST_QUEUE_SIZE = 128
 
 
 def _reject_json_constant(value: str) -> Any:
@@ -502,15 +503,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 object_pairs_hook=_reject_duplicate_json_keys,
                 parse_constant=_reject_json_constant,
             )
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError):
             self._send_json(400, {"error": "Invalid JSON request body"})
             return
         status, res = dispatch_api("POST", path, body)
         self._send_json(status, res)
 
 
+class StudioHTTPServer(ThreadingHTTPServer):
+    """Threaded studio server with enough accept backlog for bursty clients."""
+
+    request_queue_size = STUDIO_REQUEST_QUEUE_SIZE
+
+
 def run_studio(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = False) -> None:
-    server = ThreadingHTTPServer((host, port), StudioRequestHandler)
+    server = StudioHTTPServer((host, port), StudioRequestHandler)
     url = f"http://{host}:{port}"
     print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
     print(f"  Human30 Interactive Studio running at: {url}")

@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import threading
-from http.server import ThreadingHTTPServer
 from typing import Any
 from urllib.request import Request, urlopen
 
 import pytest
 
 import human30.studio as studio_module
-from human30.studio import StudioRequestHandler
+from human30.studio import StudioHTTPServer, StudioRequestHandler
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture()
 def studio_base_url():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), StudioRequestHandler)
+    server = StudioHTTPServer(("127.0.0.1", 0), StudioRequestHandler)
     thread = threading.Thread(target=server.serve_forever, name="human30-studio-test", daemon=True)
     thread.start()
     try:
@@ -322,3 +322,48 @@ def test_http_rejects_nonstandard_json_constants_and_duplicate_keys(studio_base_
         assert response.status == 400
         assert "Invalid JSON" in response.read().decode("utf-8")
         connection.close()
+
+
+def test_http_rejects_deeply_nested_json_without_dropping_the_handler(studio_base_url):
+    parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
+    assert parsed
+    host, port = parsed.group(1), int(parsed.group(2))
+    raw_body = b"[" * 100_000 + b"]" * 100_000
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/simulate")
+    connection.putheader("Content-Length", str(len(raw_body)))
+    connection.putheader("Content-Type", "application/json")
+    connection.endheaders(raw_body)
+    response = connection.getresponse()
+
+    assert response.status == 400
+    assert "Invalid JSON" in response.read().decode("utf-8")
+    connection.close()
+
+
+def test_studio_server_accepts_bursty_concurrent_requests():
+    server = StudioHTTPServer(("127.0.0.1", 0), StudioRequestHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+
+    def request(_):
+        connection = HTTPConnection(host, port, timeout=10)
+        try:
+            connection.request("GET", "/api/meta")
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    try:
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            statuses = list(pool.map(request, range(128)))
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+    assert statuses == [200] * 128
