@@ -14,6 +14,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from human30.environment import (
     EnvironmentRules,
     _clamp,
+    _integer_value,
     _number,
     _stable_int,
     build_judgment_states,
@@ -48,7 +49,11 @@ def _float_grid(values: Iterable[Any] | None, default: Sequence[float]) -> list[
     explicit = values is not None
     source = default if values is None else values
     result = []
-    for index, value in enumerate(source):
+    try:
+        iterator = iter(source)
+    except TypeError as exc:
+        raise ValueError("policy grid must be an iterable") from exc
+    for index, value in enumerate(iterator):
         if index >= MAX_POLICY_GRID_VALUES:
             raise ValueError(f"policy grid contains at most {MAX_POLICY_GRID_VALUES} values")
         if isinstance(value, bool):
@@ -155,6 +160,7 @@ def simulate_multi_shop_market(
     max_iterations: int = 12,
 ) -> dict[str, Any]:
     """Solve a deterministic Bertrand-style allocation with reputation effects."""
+    sim_seed = _integer_value(sim_seed, name="sim_seed")
     supplied = list(shops) if shops is not None else [
         {"shop_id": "shop-a", "base_price": 96.0, "reputation": 0.50},
         {"shop_id": "shop-b", "base_price": 100.0, "reputation": 0.70},
@@ -262,7 +268,7 @@ def simulate_multi_shop_market(
     return {
         "engine": "codbeing-human30-market-v1",
         "seed": int(seed if seed is not None else (cohort_or_seed.get("seed", 1) if isinstance(cohort_or_seed, dict) else cohort_or_seed)),
-        "sim_seed": int(sim_seed), "cohort_size": len(states),
+        "sim_seed": sim_seed, "cohort_size": len(states),
         "shops": shop_rows, "customer_outcomes": customer_rows,
         "allocations": allocations, "prices": prices, "price_history": price_history,
         "equilibrium": {
@@ -297,6 +303,7 @@ def optimize_policy(
     ticks: int = 2,
 ) -> dict[str, Any]:
     """Sweep policy levers and return the profit/trust Pareto frontier."""
+    sim_seed = _integer_value(sim_seed, name="sim_seed")
     rounds = _bounded_policy_count(rounds, name="rounds", maximum=MAX_POLICY_ROUNDS)
     ticks = _bounded_policy_count(ticks, name="ticks", maximum=MAX_POLICY_TICKS)
     base = base_rules.as_dict() if isinstance(base_rules, EnvironmentRules) else dict(base_rules or {})
@@ -331,7 +338,7 @@ def optimize_policy(
     best_trust = max(rows, key=lambda row: (row["customer_trust"], row["profit"]))
     return {
         "engine": "codbeing-human30-policy-optimizer-v1", "seed": int(seed if seed is not None else (cohort_or_seed.get("seed", 1) if isinstance(cohort_or_seed, dict) else cohort_or_seed)),
-        "sim_seed": int(sim_seed), "evaluations": rows, "evaluation_count": len(rows),
+        "sim_seed": sim_seed, "evaluations": rows, "evaluation_count": len(rows),
         "pareto_frontier": frontier, "frontier": frontier,
         "best_profit": best_profit, "best_customer_trust": best_trust,
         "objective": "maximize profit and customer_trust", "levers": ["base_price", "urgency_markdown", "warranty_enforcement"],

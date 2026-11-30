@@ -95,6 +95,14 @@ class EnvironmentLabTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("JSON objects", response["error"])
 
+        status, response = dispatch_api(
+            "POST",
+            "/api/environment",
+            {"baseline_rules": {"fee_rate": []}},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("fee_rate", response["error"])
+
     def test_environment_ignores_malformed_social_graph_edges(self):
         result = simulate_environment(
             1,
@@ -238,6 +246,15 @@ class EnvironmentLabTests(unittest.TestCase):
         for name in ("warranty_months", "shelf_life_hours", "shelf_stage_hours", "max_rounds", "ticks"):
             with self.assertRaisesRegex(ValueError, name):
                 simulate_environment(1, rules={name: 1.5})
+
+    def test_environment_rejects_malformed_numeric_and_boolean_rules(self):
+        for name, value in (("fee_rate", []), ("base_price", {"value": 100}), ("certified_quality", [])):
+            with self.assertRaisesRegex(ValueError, name):
+                simulate_environment(1, rules={name: value})
+
+    def test_environment_rejects_fractional_simulation_seeds(self):
+        with self.assertRaisesRegex(ValueError, "sim_seed"):
+            simulate_environment(1, sim_seed=1.5)
 
 
 if __name__ == "__main__":

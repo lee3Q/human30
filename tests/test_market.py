@@ -85,6 +85,16 @@ def test_policy_optimizer_caps_direct_grid_expansion():
         )
 
 
+def test_policy_optimizer_rejects_non_iterable_direct_grid():
+    with pytest.raises(ValueError, match="policy grid must be an iterable"):
+        optimize_policy(1, prices=100)
+
+
+def test_market_rejects_fractional_simulation_seeds():
+    with pytest.raises(ValueError, match="sim_seed"):
+        simulate_multi_shop_market(1, sim_seed=1.5)
+
+
 def test_policy_optimizer_reports_the_bounded_price_it_evaluates():
     result = optimize_policy(
         1,

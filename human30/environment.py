@@ -37,6 +37,38 @@ def _number(value: Any, default: float = 0.0) -> float:
     return number if math.isfinite(number) else default
 
 
+def _rule_number(value: Any, *, name: str) -> float:
+    """Parse one numeric rule without silently accepting malformed input."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
+
+
+def _integer_value(value: Any, *, name: str) -> int:
+    """Parse an integer seed without truncating fractional input."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        numeric = None
+    if numeric is not None and (not math.isfinite(numeric) or not numeric.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    return parsed
+
+
 def _persona_id(value: Any) -> int:
     """Parse one finite integer persona identifier at the input boundary."""
     if isinstance(value, bool):
@@ -111,7 +143,9 @@ def _as_bool(value: Any, default: bool = False) -> bool:
             return True
     if value is None:
         return default
-    return bool(value)
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    raise ValueError("certified_quality must be a boolean")
 
 
 def _stable_int(*parts: Any) -> int:
@@ -178,25 +212,25 @@ class EnvironmentRules:
         if values:
             merged.update(values)
         bounded = {
-            "base_price": min(1_000_000_000.0, max(0.01, _number(merged["base_price"], 100.0))),
-            "fee_rate": _clamp(_number(merged["fee_rate"], 0.08), 0.0, 1.0),
-            "warranty_enforcement": _clamp(_number(merged["warranty_enforcement"], 0.35)),
+            "base_price": min(1_000_000_000.0, max(0.01, _rule_number(merged["base_price"], name="base_price"))),
+            "fee_rate": _clamp(_rule_number(merged["fee_rate"], name="fee_rate"), 0.0, 1.0),
+            "warranty_enforcement": _clamp(_rule_number(merged["warranty_enforcement"], name="warranty_enforcement")),
             "warranty_months": _bounded_rule_integer(
                 merged["warranty_months"], name="warranty_months", default=1, minimum=0, maximum=120,
             ),
-            "urgency_markdown": _clamp(_number(merged["urgency_markdown"], 0.0)),
-            "dynamic_pricing": max(-0.5, min(0.8, _number(merged["dynamic_pricing"], 0.0))),
+            "urgency_markdown": _clamp(_rule_number(merged["urgency_markdown"], name="urgency_markdown")),
+            "dynamic_pricing": max(-0.5, min(0.8, _rule_number(merged["dynamic_pricing"], name="dynamic_pricing"))),
             "certified_quality": _as_bool(merged["certified_quality"], True),
-            "certified_quality_bonus": _clamp(_number(merged["certified_quality_bonus"], 0.12)),
-            "hidden_defect_rate": _clamp(_number(merged["hidden_defect_rate"], 0.12)),
-            "word_of_mouth_rate": _clamp(_number(merged["word_of_mouth_rate"], 0.28)),
-            "social_graph_density": _clamp(_number(merged["social_graph_density"], 0.18)),
-            "counter_offer_step": _clamp(_number(merged["counter_offer_step"], 0.06)),
-            "seller_floor_ratio": _clamp(_number(merged["seller_floor_ratio"], 0.72)),
-            "maroo_fee_rate": _clamp(_number(merged["maroo_fee_rate"], 0.01)),
-            "maroo_fee_fixed": min(1_000_000_000.0, max(0.0, _number(merged["maroo_fee_fixed"], 210.0))),
-            "storage_cost_rate": _clamp(_number(merged["storage_cost_rate"], 0.005)),
-            "unit_cost": min(1_000_000_000.0, max(0.0, _number(merged["unit_cost"], 100.0))),
+            "certified_quality_bonus": _clamp(_rule_number(merged["certified_quality_bonus"], name="certified_quality_bonus")),
+            "hidden_defect_rate": _clamp(_rule_number(merged["hidden_defect_rate"], name="hidden_defect_rate")),
+            "word_of_mouth_rate": _clamp(_rule_number(merged["word_of_mouth_rate"], name="word_of_mouth_rate")),
+            "social_graph_density": _clamp(_rule_number(merged["social_graph_density"], name="social_graph_density")),
+            "counter_offer_step": _clamp(_rule_number(merged["counter_offer_step"], name="counter_offer_step")),
+            "seller_floor_ratio": _clamp(_rule_number(merged["seller_floor_ratio"], name="seller_floor_ratio")),
+            "maroo_fee_rate": _clamp(_rule_number(merged["maroo_fee_rate"], name="maroo_fee_rate")),
+            "maroo_fee_fixed": min(1_000_000_000.0, max(0.0, _rule_number(merged["maroo_fee_fixed"], name="maroo_fee_fixed"))),
+            "storage_cost_rate": _clamp(_rule_number(merged["storage_cost_rate"], name="storage_cost_rate")),
+            "unit_cost": min(1_000_000_000.0, max(0.0, _rule_number(merged["unit_cost"], name="unit_cost"))),
             "shelf_life_hours": _bounded_rule_integer(
                 merged["shelf_life_hours"], name="shelf_life_hours", default=72, minimum=1, maximum=10_000,
             ),
@@ -248,6 +282,7 @@ def _support_score(resources: Mapping[str, Any]) -> float:
 
 def derive_judgment_state(character: Mapping[str, Any], *, seed: int = 1) -> dict[str, Any]:
     """Map one four-layer record into a Codbeing-compatible judgment state."""
+    seed = _integer_value(seed, name="seed")
     memory = character.get("memory", {}) or {}
     body = character.get("body", {}) or {}
     identity = character.get("identity", {}) or {}
@@ -297,7 +332,7 @@ def build_judgment_states(cohort_or_seed: dict[str, Any] | int = 1, *, seed: int
     if not isinstance(cohort, Mapping):
         raise ValueError("cohort must be an object")
     _validate_cohort(cohort)
-    source_seed = int(seed if seed is not None else cohort.get("seed", 1))
+    source_seed = _integer_value(seed if seed is not None else cohort.get("seed", 1), name="seed")
     return [derive_judgment_state(character, seed=source_seed) for character in cohort["characters"]]
 
 
@@ -689,7 +724,8 @@ def simulate_environment(
     cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, Mapping) else cohort_or_seed
     if not isinstance(cohort, Mapping):
         raise ValueError("cohort must be an object")
-    cohort_seed = int(seed if seed is not None else cohort.get("seed", 1))
+    cohort_seed = _integer_value(seed if seed is not None else cohort.get("seed", 1), name="seed")
+    sim_seed = _integer_value(sim_seed, name="sim_seed")
     config = rules if isinstance(rules, EnvironmentRules) else EnvironmentRules.from_mapping(rules)
     if rounds is not None:
         rounds = _bounded_count(rounds, name="rounds", maximum=MAX_ENVIRONMENT_ROUNDS)
@@ -746,7 +782,7 @@ def simulate_environment(
     result = {
         "engine": "codbeing-human30-environment-v2-round4",
         "seed": cohort_seed,
-        "sim_seed": int(sim_seed),
+        "sim_seed": sim_seed,
         "cohort_size": len(states),
         "rules": config.as_dict(),
         "judgment_states": states,
