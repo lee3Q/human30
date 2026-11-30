@@ -22,6 +22,53 @@ from human30.prompt_compiler import compile_prompt
 from human30.simulator import interrogate_character, run_multi_simulation, simulate_scene
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+MAX_REQUEST_BYTES = 1_048_576
+MAX_SEED = 2**31 - 1
+MAX_SIMULATION_TICKS = 100
+MAX_SIMULATION_ROUNDS = 20
+MAX_MARKET_ITERATIONS = 50
+MAX_SHOPS = 64
+MAX_POLICY_GRID_VALUES = 32
+MAX_POLICY_EVALUATIONS = 4_096
+MAX_POLICY_TICKS = 10
+MAX_POLICY_ROUNDS = 10
+
+
+def _bounded_int(value: Any, *, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError(f"{name} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if parsed < minimum or parsed > maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return parsed
+
+
+def _validate_grid(body: dict[str, Any], key: str) -> None:
+    values = body.get(key)
+    if values is None:
+        return
+    if not isinstance(values, list):
+        raise ValueError(f"{key} must be a JSON array")
+    if len(values) > MAX_POLICY_GRID_VALUES:
+        raise ValueError(f"{key} must contain at most {MAX_POLICY_GRID_VALUES} values")
+
+
+def _validate_policy_budget(body: dict[str, Any]) -> None:
+    def size(*keys: str) -> int:
+        for key in keys:
+            values = body.get(key)
+            if values is not None:
+                return len(values)
+        return 3
+
+    evaluations = size("prices", "price_grid") * size("urgency_markdowns", "urgency_grid") * size(
+        "warranty_enforcements", "warranty_grid"
+    )
+    if evaluations > MAX_POLICY_EVALUATIONS:
+        raise ValueError(f"policy grid contains at most {MAX_POLICY_EVALUATIONS} evaluations")
 
 
 def get_meta() -> dict[str, Any]:
@@ -45,20 +92,23 @@ def get_meta() -> dict[str, Any]:
 
 def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
     """Pure dispatcher function (testable without opening sockets)."""
-    body = body or {}
+    if body is None:
+        body = {}
+    elif not isinstance(body, dict):
+        return 400, {"error": "request body must be a JSON object"}
     try:
         if method == "GET" and path == "/api/meta":
             return 200, get_meta()
 
         m_cohort = re.match(r"^/api/cohorts/(\d+)$", path)
         if method == "GET" and m_cohort:
-            seed = int(m_cohort.group(1))
+            seed = _bounded_int(m_cohort.group(1), name="seed", minimum=0, maximum=MAX_SEED)
             cohort = load_cohort(seed, auto_generate=True)
             return 200, cohort_analytics(cohort)
 
         m_char = re.match(r"^/api/cohorts/(\d+)/character/(\d+)$", path)
         if method == "GET" and m_char:
-            seed = int(m_char.group(1))
+            seed = _bounded_int(m_char.group(1), name="seed", minimum=0, maximum=MAX_SEED)
             cid = int(m_char.group(2))
             cohort = load_cohort(seed, auto_generate=True)
             by_id = {c["id"]: c for c in cohort["characters"]}
@@ -74,8 +124,8 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             }
 
         if method == "POST" and path == "/api/cohorts/generate":
-            seed = int(body.get("seed", 7))
-            count = int(body.get("count", 30))
+            seed = _bounded_int(body.get("seed", 7), name="seed", minimum=0, maximum=MAX_SEED)
+            count = _bounded_int(body.get("count", 30), name="count", minimum=2, maximum=100)
             age_mode = str(body.get("age_mode", "default"))
             cohort = generate_cohort(seed, count=count, age_mode=age_mode)
             save_cohort(cohort, force=True)
@@ -85,14 +135,14 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             }
 
         if method == "POST" and path == "/api/simulate":
-            seed = int(body.get("seed", 1))
+            seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             stage_id = str(body.get("stage_id", "S01"))
             scenario_id = str(body.get("scenario_id", "SC01"))
             custom_stimulus = body.get("custom_stimulus") or None
             custom_stage_text = body.get("custom_stage_text") or None
-            sim_seed = int(body.get("sim_seed", 42))
-            tick = int(body.get("tick", 1))
-            runs = int(body.get("runs", 1))
+            sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
+            tick = _bounded_int(body.get("tick", 1), name="tick", minimum=1, maximum=MAX_SIMULATION_TICKS)
+            runs = _bounded_int(body.get("runs", 1), name="runs", minimum=1, maximum=MAX_SIMULATION_TICKS)
             provider = str(body.get("provider", "engine"))
             model = body.get("model") or None
             prior_votes_raw = body.get("prior_votes") or {}
@@ -124,7 +174,7 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             return 200, {"mode": "single", "scene": scene}
 
         if method == "POST" and path == "/api/interrogate":
-            seed = int(body.get("seed", 1))
+            seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             char_id = int(body.get("char_id", 9))
             question = str(body.get("question", "방금 왜 그렇게 행동했나요?"))
             stage_id = str(body.get("stage_id", "S01"))
@@ -144,7 +194,7 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             return 200, res
 
         if method == "POST" and path == "/api/counterfactual":
-            seed = int(body.get("seed", 1))
+            seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             char_id = int(body.get("char_id", 9))
             axis = str(body.get("axis", "memory"))
             stage_id = str(body.get("stage_id", "S01"))
@@ -162,10 +212,14 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             return 200, res
 
         if method == "POST" and path in ("/api/environment", "/api/environment/simulate", "/api/environment/compare"):
-            seed = int(body.get("seed", 1))
-            sim_seed = int(body.get("sim_seed", 42))
+            seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
+            sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
             rounds = body.get("rounds")
             ticks = body.get("ticks")
+            if rounds is not None:
+                rounds = _bounded_int(rounds, name="rounds", minimum=1, maximum=MAX_SIMULATION_ROUNDS)
+            if ticks is not None:
+                ticks = _bounded_int(ticks, name="ticks", minimum=1, maximum=MAX_SIMULATION_TICKS)
             baseline = body.get("baseline_rules", body.get("baseline", {}))
             intervention = body.get("intervention_rules", body.get("intervention", {}))
             if baseline is None:
@@ -196,11 +250,13 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
         if method == "POST" and path in (
             "/api/market", "/api/market/simulate", "/api/market/compare",
         ):
-            seed = int(body.get("seed", 1))
-            sim_seed = int(body.get("sim_seed", 42))
+            seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
+            sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
             shops = body.get("shops")
             if shops is not None and not isinstance(shops, list):
                 return 400, {"error": "shops must be a JSON array"}
+            if shops is not None and len(shops) > MAX_SHOPS:
+                return 400, {"error": f"shops must contain at most {MAX_SHOPS} items"}
             if shops is not None and any(not isinstance(shop, dict) for shop in shops):
                 return 400, {"error": "each shop must be a JSON object"}
             base_rules = body.get("rules", body.get("base_rules", {}))
@@ -208,13 +264,18 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
                 return 400, {"error": "rules and base_rules must be JSON objects"}
             result = simulate_multi_shop_market(
                 seed, shops=shops, base_rules=base_rules,
-                seed=seed, sim_seed=sim_seed, ticks=int(body.get("ticks", 1)),
-                max_iterations=int(body.get("max_iterations", 12)),
+                seed=seed, sim_seed=sim_seed,
+                ticks=_bounded_int(body.get("ticks", 1), name="ticks", minimum=1, maximum=MAX_SIMULATION_TICKS),
+                max_iterations=_bounded_int(
+                    body.get("max_iterations", 12), name="max_iterations", minimum=1, maximum=MAX_MARKET_ITERATIONS,
+                ),
             )
             if path.endswith("compare"):
                 alternate_shops = body.get("intervention_shops", body.get("shops_b", shops))
                 if alternate_shops is not None and not isinstance(alternate_shops, list):
                     return 400, {"error": "intervention_shops and shops_b must be JSON arrays"}
+                if alternate_shops is not None and len(alternate_shops) > MAX_SHOPS:
+                    return 400, {"error": f"intervention_shops must contain at most {MAX_SHOPS} items"}
                 if alternate_shops is not None and any(not isinstance(shop, dict) for shop in alternate_shops):
                     return 400, {"error": "each intervention shop must be a JSON object"}
                 intervention_rules = body.get("intervention_rules", {})
@@ -222,8 +283,11 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
                     return 400, {"error": "intervention_rules must be a JSON object"}
                 intervention = simulate_multi_shop_market(
                     seed, shops=alternate_shops, base_rules=intervention_rules,
-                    seed=seed, sim_seed=sim_seed, ticks=int(body.get("ticks", 1)),
-                    max_iterations=int(body.get("max_iterations", 12)),
+                    seed=seed, sim_seed=sim_seed,
+                    ticks=_bounded_int(body.get("ticks", 1), name="ticks", minimum=1, maximum=MAX_SIMULATION_TICKS),
+                    max_iterations=_bounded_int(
+                        body.get("max_iterations", 12), name="max_iterations", minimum=1, maximum=MAX_MARKET_ITERATIONS,
+                    ),
                 )
                 return 200, {
                     "mode": "compare", "baseline": result, "intervention": intervention,
@@ -237,7 +301,16 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
         if method == "POST" and path in (
             "/api/policy/optimize", "/api/environment/optimize", "/api/optimizer",
         ):
-            seed = int(body.get("seed", 1))
+            seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
+            sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
+            rounds = _bounded_int(body.get("rounds", 4), name="rounds", minimum=1, maximum=MAX_POLICY_ROUNDS)
+            ticks = _bounded_int(body.get("ticks", 2), name="ticks", minimum=1, maximum=MAX_POLICY_TICKS)
+            for grid_key in (
+                "prices", "price_grid", "urgency_markdowns", "urgency_grid",
+                "warranty_enforcements", "warranty_grid",
+            ):
+                _validate_grid(body, grid_key)
+            _validate_policy_budget(body)
             base_rules = body.get("rules", body.get("base_rules", {}))
             if not isinstance(base_rules, dict):
                 return 400, {"error": "rules and base_rules must be JSON objects"}
@@ -246,8 +319,7 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
                 prices=body.get("prices"), price_grid=body.get("price_grid"),
                 urgency_markdowns=body.get("urgency_markdowns", body.get("urgency_grid")),
                 warranty_enforcements=body.get("warranty_enforcements"), warranty_grid=body.get("warranty_grid"),
-                seed=seed, sim_seed=int(body.get("sim_seed", 42)),
-                rounds=int(body.get("rounds", 4)), ticks=int(body.get("ticks", 2)),
+                seed=seed, sim_seed=sim_seed, rounds=rounds, ticks=ticks,
             )
             return 200, {"mode": "optimizer", "result": result, "pareto_frontier": result["pareto_frontier"]}
 
@@ -276,8 +348,8 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
         return 404, {"error": str(exc)}
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    except Exception as exc:
-        return 500, {"error": str(exc)}
+    except Exception:
+        return 500, {"error": "Internal server error"}
 
 
 class StudioRequestHandler(BaseHTTPRequestHandler):
@@ -314,11 +386,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
-        length = int(self.headers.get("Content-Length", "0"))
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            self._send_json(400, {"error": "Invalid Content-Length header"})
+            return
+        if length < 0 or length > MAX_REQUEST_BYTES:
+            self._send_json(413, {"error": f"Request body must be between 0 and {MAX_REQUEST_BYTES} bytes"})
+            return
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             body = json.loads(raw.decode("utf-8") or "{}")
-        except json.JSONDecodeError:
+        except (UnicodeDecodeError, json.JSONDecodeError):
             self._send_json(400, {"error": "Invalid JSON request body"})
             return
         status, res = dispatch_api("POST", path, body)

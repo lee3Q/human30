@@ -241,11 +241,23 @@ def _normalise_social_graph(ids: Iterable[int], social_graph: Mapping[int | str,
     allowed = {int(item) for item in ids}
     graph = {persona_id: set() for persona_id in sorted(allowed)}
     for raw_key, raw_neighbors in social_graph.items():
-        key = int(raw_key)
+        try:
+            key = int(raw_key)
+        except (TypeError, ValueError, OverflowError):
+            continue
         if key not in allowed:
             continue
-        for raw_neighbor in raw_neighbors:
-            neighbor = int(raw_neighbor)
+        if isinstance(raw_neighbors, (str, bytes)):
+            continue
+        try:
+            neighbors = iter(raw_neighbors)
+        except TypeError:
+            continue
+        for raw_neighbor in neighbors:
+            try:
+                neighbor = int(raw_neighbor)
+            except (TypeError, ValueError, OverflowError):
+                continue
             if neighbor in allowed and neighbor != key:
                 graph[key].add(neighbor)
                 graph[neighbor].add(key)
@@ -590,11 +602,12 @@ def simulate_environment(
         config = EnvironmentRules.from_mapping({**config.as_dict(), "ticks": ticks})
     states = build_judgment_states(cohort, seed=cohort_seed)
     ids = [int(state["persona_id"]) for state in states]
-    graph = (
-        _normalise_social_graph(ids, social_graph)
-        if social_graph is not None
-        else _build_social_graph(ids, sim_seed, config.social_graph_density)
-    )
+    if social_graph is not None:
+        if not isinstance(social_graph, Mapping):
+            raise ValueError("social_graph must be a mapping")
+        graph = _normalise_social_graph(ids, social_graph)
+    else:
+        graph = _build_social_graph(ids, sim_seed, config.social_graph_density)
     negative_signals: dict[int, float] = {}
     inventory: dict[str, Any] = {"units": float(len(states)), "age_hours": 0, "storage_cost": 0.0}
     tick_results: list[dict[str, Any]] = []

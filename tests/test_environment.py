@@ -95,6 +95,50 @@ class EnvironmentLabTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("JSON objects", response["error"])
 
+    def test_environment_ignores_malformed_social_graph_edges(self):
+        result = simulate_environment(
+            1,
+            sim_seed=11,
+            rounds=1,
+            ticks=1,
+            social_graph={1: "2", "invalid": [2], 2: [None, "bad", 1, 999999]},
+        )
+
+        self.assertEqual(result["social_graph"][1], [2])
+        self.assertEqual(result["social_graph"][2], [1])
+
+    def test_studio_rejects_non_object_json_body_and_expensive_policy_grid(self):
+        status, response = dispatch_api("POST", "/api/environment", [])
+        self.assertEqual(status, 400)
+        self.assertIn("JSON object", response["error"])
+
+        status, response = dispatch_api(
+            "POST",
+            "/api/policy/optimize",
+            {
+                "price_grid": list(range(33)),
+                "urgency_grid": [0, 0.1],
+                "warranty_grid": [0.2],
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("at most 32", response["error"])
+
+    def test_studio_rejects_unbounded_simulation_and_market_inputs(self):
+        status, response = dispatch_api("POST", "/api/environment", {"ticks": 101})
+        self.assertEqual(status, 400)
+        self.assertIn("ticks", response["error"])
+
+        status, response = dispatch_api("POST", "/api/environment", {"ticks": 1.5})
+        self.assertEqual(status, 400)
+        self.assertIn("integer", response["error"])
+
+        status, response = dispatch_api(
+            "POST", "/api/market", {"shops": [{"shop_id": str(i)} for i in range(65)]}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("at most 64", response["error"])
+
     def test_studio_environment_endpoint_uses_same_engine(self):
         status, response = dispatch_api(
             "POST",

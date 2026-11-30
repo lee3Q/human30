@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from http.client import HTTPConnection
 from pathlib import Path
 import re
 import shutil
@@ -163,3 +164,27 @@ def test_all_web_studio_http_routes_round_trip(studio_base_url):
         assert prompt["prompt"]
     finally:
         generated_path.unlink(missing_ok=True)
+
+
+def test_http_rejects_malformed_and_oversized_content_length(studio_base_url):
+    parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
+    assert parsed
+    host, port = parsed.group(1), int(parsed.group(2))
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/environment")
+    connection.putheader("Content-Length", "invalid")
+    connection.endheaders()
+    response = connection.getresponse()
+    assert response.status == 400
+    response.read()
+    connection.close()
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/environment")
+    connection.putheader("Content-Length", "1048577")
+    connection.endheaders()
+    response = connection.getresponse()
+    assert response.status == 413
+    response.read()
+    connection.close()
