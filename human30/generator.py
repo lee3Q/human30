@@ -8,6 +8,7 @@ import os
 import random
 import re
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TABLES_DIR = ROOT / "tables"
 RUNS_DIR = ROOT / "runs"
 DATA_DIR = ROOT / "data"
+
+_GENERATION_LOCK = threading.RLock()
 
 REFLEX_SIGNATURE = {
     "대결형": "즉각 대응·말 빨라짐·표정 굳음",
@@ -748,6 +751,29 @@ def write_seed(out_path: Path, payload: str, *, force: bool) -> None:
 
 
 def generate_cohort(
+    seed: int,
+    *,
+    count: int = 30,
+    age_mode: str = "default",
+    min_age: int | None = None,
+    max_age: int | None = None,
+    tables_dir: Path | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Generate a reproducible cohort safely when callers share a process."""
+    with _GENERATION_LOCK:
+        return _generate_cohort(
+            seed,
+            count=count,
+            age_mode=age_mode,
+            min_age=min_age,
+            max_age=max_age,
+            tables_dir=tables_dir,
+            data_dir=data_dir,
+        )
+
+
+def _generate_cohort(
     seed: int,
     *,
     count: int = 30,

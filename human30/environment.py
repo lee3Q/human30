@@ -18,6 +18,10 @@ from typing import Any, Iterable, Mapping
 from human30.generator import load_cohort
 
 
+MAX_COHORT_SIZE = 100
+MAX_SOCIAL_GRAPH_INPUT_NEIGHBORS = 1_024
+
+
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
     return round(max(low, min(high, float(value))), 6)
 
@@ -47,6 +51,8 @@ def _validate_cohort(cohort: Mapping[str, Any]) -> None:
     characters = cohort.get("characters")
     if not isinstance(characters, list):
         raise ValueError("cohort characters must be a list")
+    if len(characters) > MAX_COHORT_SIZE:
+        raise ValueError(f"cohort characters must contain at most {MAX_COHORT_SIZE} items")
     seen: set[int] = set()
     for index, character in enumerate(characters):
         if not isinstance(character, Mapping):
@@ -275,6 +281,10 @@ def _normalise_social_graph(ids: Iterable[int], social_graph: Mapping[int | str,
     graph = {persona_id: set() for persona_id in sorted(allowed)}
     for raw_key, raw_neighbors in social_graph.items():
         try:
+            if isinstance(raw_key, bool):
+                raise ValueError
+            if isinstance(raw_key, float) and (not math.isfinite(raw_key) or not raw_key.is_integer()):
+                raise ValueError
             key = int(raw_key)
         except (TypeError, ValueError, OverflowError):
             continue
@@ -286,8 +296,14 @@ def _normalise_social_graph(ids: Iterable[int], social_graph: Mapping[int | str,
             neighbors = iter(raw_neighbors)
         except TypeError:
             continue
-        for raw_neighbor in neighbors:
+        for neighbor_index, raw_neighbor in enumerate(neighbors):
+            if neighbor_index >= MAX_SOCIAL_GRAPH_INPUT_NEIGHBORS:
+                break
             try:
+                if isinstance(raw_neighbor, bool):
+                    raise ValueError
+                if isinstance(raw_neighbor, float) and (not math.isfinite(raw_neighbor) or not raw_neighbor.is_integer()):
+                    raise ValueError
                 neighbor = int(raw_neighbor)
             except (TypeError, ValueError, OverflowError):
                 continue

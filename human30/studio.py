@@ -52,6 +52,8 @@ def _validate_grid(body: dict[str, Any], key: str) -> None:
         return
     if not isinstance(values, list):
         raise ValueError(f"{key} must be a JSON array")
+    if not values:
+        raise ValueError(f"{key} must contain at least one value")
     if len(values) > MAX_POLICY_GRID_VALUES:
         raise ValueError(f"{key} must contain at most {MAX_POLICY_GRID_VALUES} values")
 

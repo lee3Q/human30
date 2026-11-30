@@ -28,18 +28,25 @@ MAX_POLICY_EVALUATIONS = 4_096
 
 
 def _float_grid(values: Iterable[Any] | None, default: Sequence[float]) -> list[float]:
+    explicit = values is not None
     source = default if values is None else values
     result = []
     for index, value in enumerate(source):
         if index >= MAX_POLICY_GRID_VALUES:
             raise ValueError(f"policy grid contains at most {MAX_POLICY_GRID_VALUES} values")
+        if isinstance(value, bool):
+            continue
         try:
             number = float(value)
         except (TypeError, ValueError):
             continue
         if number == number and abs(number) != float("inf"):
             result.append(number)
-    return sorted(set(result)) or list(default)
+    if result:
+        return sorted(set(result))
+    if explicit:
+        raise ValueError("policy grid must contain at least one finite number")
+    return list(default)
 
 
 def _shop_rules(shop: Mapping[str, Any], base_rules: Mapping[str, Any] | None) -> dict[str, Any]:
