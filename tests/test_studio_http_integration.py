@@ -183,6 +183,15 @@ def test_http_rejects_malformed_and_oversized_content_length(studio_base_url):
 
     connection = HTTPConnection(host, port, timeout=5)
     connection.putrequest("POST", "/api/environment")
+    connection.putheader("Content-Length", "+1")
+    connection.endheaders(b"{}")
+    response = connection.getresponse()
+    assert response.status == 400
+    response.read()
+    connection.close()
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/environment")
     connection.putheader("Content-Length", "1048577")
     connection.endheaders()
     response = connection.getresponse()
@@ -223,3 +232,39 @@ def test_http_times_out_when_body_stalls(studio_base_url, monkeypatch):
     assert response.status == 408
     assert "timed out" in response.read().decode("utf-8")
     connection.close()
+
+
+def test_http_reports_body_read_oserror_and_restores_socket_timeout():
+    class FailingBody:
+        def read(self, _length):
+            raise ConnectionResetError("peer reset")
+
+    class FakeConnection:
+        def __init__(self):
+            self.timeouts = []
+
+        def gettimeout(self):
+            return 3.0
+
+        def settimeout(self, value):
+            self.timeouts.append(value)
+
+    class FakeHandler:
+        path = "/api/environment"
+        headers = {"Content-Length": "2"}
+        rfile = FailingBody()
+        connection = FakeConnection()
+
+        def __init__(self):
+            self.responses = []
+
+        def _send_json(self, status, data):
+            self.responses.append((status, data))
+
+    handler = FakeHandler()
+    StudioRequestHandler.do_POST(handler)
+
+    assert handler.responses == [(400, {"error": "Request body read failed"})]
+    assert len(handler.connection.timeouts) == 2
+    assert 0 < handler.connection.timeouts[0] <= studio_module.REQUEST_BODY_READ_TIMEOUT_SECONDS
+    assert handler.connection.timeouts[1] == 3.0

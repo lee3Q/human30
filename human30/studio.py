@@ -89,12 +89,19 @@ def _parse_prior_votes(value: Any) -> dict[int, int]:
         return {}
     if not isinstance(value, dict):
         raise ValueError("prior_votes must be a JSON object")
-    return {
-        _bounded_int(key, name="prior_votes character id", minimum=1, maximum=MAX_COHORT_SIZE): _bounded_int(
+    if len(value) > MAX_COHORT_SIZE:
+        raise ValueError(f"prior_votes must contain at most {MAX_COHORT_SIZE} characters")
+    parsed: dict[int, int] = {}
+    for key, votes in value.items():
+        character_id = _bounded_int(
+            key, name="prior_votes character id", minimum=1, maximum=MAX_COHORT_SIZE
+        )
+        if character_id in parsed:
+            raise ValueError("prior_votes contains duplicate character ids")
+        parsed[character_id] = _bounded_int(
             votes, name="prior_votes value", minimum=0, maximum=MAX_COHORT_SIZE
         )
-        for key, votes in value.items()
-    }
+    return parsed
 
 
 def get_meta() -> dict[str, Any]:
@@ -353,6 +360,8 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             stage_id = str(body.get("stage_id", "S01"))
             scenario_id = str(body.get("scenario_id", "SC01"))
             char_ids = body.get("char_ids")
+            if char_ids is not None and not isinstance(char_ids, list):
+                raise ValueError("char_ids must be a JSON array")
             if isinstance(char_ids, list):
                 if len(char_ids) > MAX_COHORT_SIZE:
                     raise ValueError(f"char_ids must contain at most {MAX_COHORT_SIZE} values")
@@ -417,9 +426,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         raw_length = self.headers.get("Content-Length", "0")
+        if re.fullmatch(r"[0-9]+", raw_length.strip()) is None:
+            self._send_json(400, {"error": "Invalid Content-Length header"})
+            return
         try:
             length = int(raw_length)
-        except (TypeError, ValueError):
+        except ValueError:
             self._send_json(400, {"error": "Invalid Content-Length header"})
             return
         if length < 0 or length > MAX_REQUEST_BYTES:
@@ -444,13 +456,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     except socket.timeout:
                         self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
                         return
+                    except OSError:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Request body read failed"})
+                        return
                     if not chunk:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Request body is shorter than Content-Length"})
                         return
                     raw_parts.append(chunk)
                     remaining -= len(chunk)
             finally:
-                self.connection.settimeout(original_timeout)
+                try:
+                    self.connection.settimeout(original_timeout)
+                except OSError:
+                    pass
             raw = b"".join(raw_parts)
         try:
             body = json.loads(raw.decode("utf-8") or "{}")

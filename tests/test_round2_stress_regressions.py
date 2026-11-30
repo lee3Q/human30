@@ -122,6 +122,8 @@ def test_studio_rejects_non_finite_and_out_of_range_ids(path, body):
         {"9": -1},
         {"101": 1},
         {"9": 1.5},
+        {"09": 1, "9": 2},
+        {str(index): 1 for index in range(1, 102)},
         [],
     ],
 )
@@ -130,3 +132,10 @@ def test_studio_rejects_malformed_prior_votes(prior_votes):
 
     assert status == 400
     assert "prior_votes" in response["error"]
+
+
+def test_studio_rejects_non_array_prompt_character_ids():
+    status, response = dispatch_api("POST", "/api/prompt", {"char_ids": {"9": 1}})
+
+    assert status == 400
+    assert "char_ids" in response["error"]
