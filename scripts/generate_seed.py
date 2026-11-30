@@ -792,22 +792,41 @@ def write_seed(out_path, payload, *, force):
     --force: 같은 디렉터리 임시 파일에 쓴 뒤 os.replace로 원자적 교체.
     replace는 심링크 자체를 교체하므로 target을 건드리지 않는다.
     """
-    if force:
+    def write_temp():
         fd, tmp_name = tempfile.mkstemp(
             dir=out_path.parent, prefix=out_path.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(payload)
-            os.replace(tmp_name, out_path)
+                stream.flush()
+                os.fsync(stream.fileno())
         except BaseException:
             try:
                 os.unlink(tmp_name)
             except OSError:
                 pass
             raise
-        return
-    with out_path.open("x", encoding="utf-8") as stream:
-        stream.write(payload)
+        return tmp_name
+
+    def sync_parent():
+        directory_fd = os.open(out_path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
+    tmp_name = write_temp()
+    try:
+        if force:
+            os.replace(tmp_name, out_path)
+        else:
+            os.link(tmp_name, out_path)
+        sync_parent()
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
 
 
 def main():
