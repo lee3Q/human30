@@ -68,6 +68,12 @@ DEFAULT_RULES: dict[str, Any] = {
     "social_graph_density": 0.18,
     "counter_offer_step": 0.06,
     "seller_floor_ratio": 0.72,
+    "maroo_fee_rate": 0.01,
+    "maroo_fee_fixed": 210.0,
+    "storage_cost_rate": 0.005,
+    "unit_cost": 100.0,
+    "shelf_life_hours": 72,
+    "shelf_stage_hours": 24,
     "max_rounds": 4,
     "ticks": 1,
 }
@@ -90,6 +96,12 @@ class EnvironmentRules:
     social_graph_density: float = 0.18
     counter_offer_step: float = 0.06
     seller_floor_ratio: float = 0.72
+    maroo_fee_rate: float = 0.01
+    maroo_fee_fixed: float = 210.0
+    storage_cost_rate: float = 0.005
+    unit_cost: float = 100.0
+    shelf_life_hours: int = 72
+    shelf_stage_hours: int = 24
     max_rounds: int = 4
     ticks: int = 1
 
@@ -112,8 +124,14 @@ class EnvironmentRules:
             "social_graph_density": _clamp(_number(merged["social_graph_density"], 0.18)),
             "counter_offer_step": _clamp(_number(merged["counter_offer_step"], 0.06)),
             "seller_floor_ratio": _clamp(_number(merged["seller_floor_ratio"], 0.72)),
+            "maroo_fee_rate": _clamp(_number(merged["maroo_fee_rate"], 0.01)),
+            "maroo_fee_fixed": min(1_000_000_000.0, max(0.0, _number(merged["maroo_fee_fixed"], 210.0))),
+            "storage_cost_rate": _clamp(_number(merged["storage_cost_rate"], 0.005)),
+            "unit_cost": min(1_000_000_000.0, max(0.0, _number(merged["unit_cost"], 100.0))),
+            "shelf_life_hours": max(1, min(10_000, int(_number(merged["shelf_life_hours"], 72)))),
+            "shelf_stage_hours": max(1, min(10_000, int(_number(merged["shelf_stage_hours"], 24)))),
             "max_rounds": max(1, min(20, int(_number(merged["max_rounds"], 4)))),
-            "ticks": max(1, min(50, int(_number(merged["ticks"], 1)))),
+            "ticks": max(1, min(10_000, int(_number(merged["ticks"], 1)))),
         }
         return cls(**bounded)
 
@@ -132,6 +150,12 @@ class EnvironmentRules:
             "social_graph_density": self.social_graph_density,
             "counter_offer_step": self.counter_offer_step,
             "seller_floor_ratio": self.seller_floor_ratio,
+            "maroo_fee_rate": self.maroo_fee_rate,
+            "maroo_fee_fixed": self.maroo_fee_fixed,
+            "storage_cost_rate": self.storage_cost_rate,
+            "unit_cost": self.unit_cost,
+            "shelf_life_hours": self.shelf_life_hours,
+            "shelf_stage_hours": self.shelf_stage_hours,
             "max_rounds": self.max_rounds,
             "ticks": self.ticks,
         }
@@ -275,8 +299,6 @@ def _quality_observation(
     quality = 0.82 if certified else 0.58
     quality += rules.certified_quality_bonus if certified else 0.0
     quality -= social_negative * 0.2
-    if hidden_defect:
-        quality -= 0.55
     quality = _clamp(quality)
     info = {
         "claim": "certified" if certified else "uncertified",
@@ -288,19 +310,48 @@ def _quality_observation(
     return quality, hidden_defect, info
 
 
+def _shelf_state(rules: EnvironmentRules, age_hours: int) -> tuple[str, int, bool]:
+    """Return the A/B/C shelf state and expiry boundary for one unit."""
+    shelf_life = rules.shelf_life_hours
+    stage_hours = rules.shelf_stage_hours
+    if age_hours >= shelf_life:
+        return "expired", 0, True
+    stage_index = min(2, age_hours // stage_hours)
+    stage = ("A", "B", "C")[stage_index]
+    remaining = max(0, shelf_life - age_hours)
+    return stage, remaining, False
+
+
+def _shelf_quality_factor(stage: str) -> float:
+    return {"A": 1.0, "B": 0.92, "C": 0.78, "expired": 0.0}.get(stage, 0.0)
+
+
 def _simulate_tick(
     states: list[dict[str, Any]], graph: Mapping[int, list[int]], rules: EnvironmentRules,
     *, tick: int, seed: int, previous_adoption: float, negative_signals: Mapping[int, float],
-) -> tuple[dict[str, Any], dict[int, float]]:
+    inventory: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[int, float], dict[str, Any]]:
     current_price = _price(rules, tick, previous_adoption)
     events: list[dict[str, Any]] = []
     outcomes: list[dict[str, Any]] = []
     next_negative = dict(negative_signals)
+    age_hours = max(0, int(inventory.get("age_hours", tick - 1)))
+    shelf_stage, shelf_remaining, expired = _shelf_state(rules, age_hours)
+    starting_units = max(0.0, float(inventory.get("units", 0.0)))
+    available_units = starting_units if not expired else 0.0
+    storage_cost = available_units * rules.unit_cost * rules.storage_cost_rate
+    sold_units = 0
+    gross_revenue = 0.0
+    warranty_cost = 0.0
+    forum_posts: list[dict[str, Any]] = []
+    forum_exposures: list[dict[str, Any]] = []
     for state in states:
         persona_id = int(state["persona_id"])
         rng = random.Random(_stable_int(seed, tick, persona_id))
         social_negative = _clamp(negative_signals.get(persona_id, 0.0))
         quality, hidden_defect, info = _quality_observation(state, rules, rng, social_negative=social_negative)
+        quality *= _shelf_quality_factor(shelf_stage)
+        info.update({"shelf_stage": shelf_stage, "shelf_life_remaining_hours": shelf_remaining})
         reservation = state["budget"] * (0.48 + state["urgency"] * 0.44 + state["trust_memory"] * 0.12)
         reservation *= 1.0 + rules.warranty_enforcement * 0.08
         reservation *= 1.0 + (quality - 0.65) * (0.3 + state["risk_tolerance"] * 0.4)
@@ -312,6 +363,28 @@ def _simulate_tick(
         action = "rejected"
         score = 0.0
         reason = "round_exhaustion"
+        transaction_completed = False
+        if available_units <= sold_units:
+            outcomes.append({
+                "persona_id": persona_id,
+                "segment": _segment(state),
+                "action": "out_of_stock",
+                "settled": False,
+                "transaction_completed": False,
+                "defect_reported": False,
+                "failure_reason": "inventory_unavailable" if not expired else "expired_inventory",
+                "round": 0,
+                "final_price": 0.0,
+                "reservation_price": 0.0,
+                "decision_score": 0.0,
+                "information": info,
+                "judgment": {
+                    "budget": state["budget"], "urgency": state["urgency"],
+                    "trust_memory": state["trust_memory"], "risk_tolerance": state["risk_tolerance"],
+                    "fairness_sensitivity": state["fairness_sensitivity"],
+                },
+            })
+            continue
         for round_number in range(1, rules.max_rounds + 1):
             price = current_price if round_number == 1 else max(
                 current_price * rules.seller_floor_ratio,
@@ -336,6 +409,9 @@ def _simulate_tick(
             threshold = 0.61 - rules.urgency_markdown * 0.12 - rules.warranty_enforcement * 0.04
             if score >= threshold and price <= reservation * 1.05:
                 accepted = True
+                transaction_completed = True
+                sold_units += 1
+                gross_revenue += price
                 action = "accepted" if round_number == 1 else "counter_accepted"
                 final_price = round(price, 2)
                 final_round = round_number
@@ -383,20 +459,37 @@ def _simulate_tick(
             action = "settled_then_defect"
             for neighbor in graph.get(persona_id, []):
                 next_negative[neighbor] = _clamp(next_negative.get(neighbor, 0.0) + rules.word_of_mouth_rate)
+                forum_exposures.append({
+                    "source_persona_id": persona_id,
+                    "target_persona_id": neighbor,
+                    "signal": round(next_negative[neighbor], 6),
+                    "sentiment": "negative",
+                })
+            forum_posts.append({
+                "persona_id": persona_id,
+                "reach": graph.get(persona_id, []),
+                "sentiment": "negative",
+                "reason": "hidden_defect_shock",
+            })
             events.append({
                 "tick": tick, "round": final_round, "persona_id": persona_id,
                 "action": "hidden_defect_shock", "reason": "quality_claim_failed",
                 "word_of_mouth_reach": graph.get(persona_id, []),
             })
-        elif hidden_defect:
-            for neighbor in graph.get(persona_id, []):
-                next_negative[neighbor] = _clamp(next_negative.get(neighbor, 0.0) + rules.word_of_mouth_rate * 0.5)
+            events.append({
+                "tick": tick, "round": final_round, "persona_id": persona_id,
+                "action": "forum_word_of_mouth", "sentiment": "negative",
+                "reach": graph.get(persona_id, []),
+            })
+            warranty_cost += final_price * rules.warranty_enforcement * 0.5
+        defect_reported = bool(hidden_defect and accepted)
         outcomes.append({
             "persona_id": persona_id,
             "segment": _segment(state),
             "action": action,
             "settled": accepted and reason != "defect_shock",
-            "defect_reported": bool(hidden_defect),
+            "transaction_completed": transaction_completed,
+            "defect_reported": defect_reported,
             "failure_reason": None if accepted and reason == "settled" else reason,
             "round": final_round,
             "final_price": final_price,
@@ -413,6 +506,34 @@ def _simulate_tick(
         })
     settled_count = sum(1 for item in outcomes if item["settled"])
     adoption = settled_count / len(outcomes) if outcomes else 0.0
+    expiry_loss = starting_units * rules.unit_cost if expired else 0.0
+    maroo_fee = gross_revenue * rules.maroo_fee_rate + sold_units * rules.maroo_fee_fixed
+    total_cost = sold_units * rules.unit_cost + storage_cost + warranty_cost + expiry_loss
+    trust_base = sum(float(item["judgment"]["trust_memory"]) for item in outcomes) / max(1, len(outcomes))
+    defect_penalty = sum(1 for item in outcomes if item["defect_reported"]) / max(1, len(outcomes))
+    social_penalty = sum(float(item["information"].get("social_negative_signal", 0.0)) for item in outcomes) / max(1, len(outcomes))
+    customer_trust = _clamp(trust_base - defect_penalty * 0.35 - social_penalty * 0.25)
+    economy = {
+        "starting_inventory_units": round(float(inventory.get("units", 0.0)), 6),
+        "sold_units": sold_units,
+        "remaining_inventory_units": round(max(0.0, available_units - sold_units), 6),
+        "inventory_stage": shelf_stage,
+        "shelf_life_remaining_hours": shelf_remaining,
+        "expired_units": round(starting_units if expired else 0.0, 6),
+        "gross_revenue": round(gross_revenue, 6),
+        "maroo_fee_rate": rules.maroo_fee_rate,
+        "maroo_fee_fixed": rules.maroo_fee_fixed,
+        "maroo_fee": round(maroo_fee, 6),
+        "storage_cost": round(storage_cost, 6),
+        "storage_cost_rate": rules.storage_cost_rate,
+        "unit_cost": rules.unit_cost,
+        "warranty_cost": round(warranty_cost, 6),
+        "expiry_loss": round(expiry_loss, 6),
+        "expiry_total_loss": round(expiry_loss, 6),
+        "total_cost": round(total_cost + maroo_fee, 6),
+        "profit": round(gross_revenue - total_cost - maroo_fee, 6),
+        "customer_trust": customer_trust,
+    }
     summary = {
         "tick": tick,
         "price": current_price,
@@ -425,8 +546,20 @@ def _simulate_tick(
         "failure_reasons": dict(sorted(_counts(item["failure_reason"] for item in outcomes).items())),
         "hidden_defect_count": sum(1 for item in outcomes if item["defect_reported"]),
         "word_of_mouth_signals": dict(sorted((str(k), round(v, 6)) for k, v in next_negative.items() if v > 0)),
+        "forum": {
+            "posts": forum_posts,
+            "exposures": forum_exposures,
+            "post_count": len(forum_posts),
+            "exposure_count": len(forum_exposures),
+        },
+        "economy": economy,
     }
-    return summary, next_negative
+    next_inventory = {
+        "units": max(0.0, available_units - sold_units),
+        "age_hours": age_hours + 1,
+        "storage_cost": float(inventory.get("storage_cost", 0.0)) + storage_cost,
+    }
+    return summary, next_negative, next_inventory
 
 
 def _counts(values: Iterable[Any]) -> dict[str, int]:
@@ -463,19 +596,45 @@ def simulate_environment(
         else _build_social_graph(ids, sim_seed, config.social_graph_density)
     )
     negative_signals: dict[int, float] = {}
+    inventory: dict[str, Any] = {"units": float(len(states)), "age_hours": 0, "storage_cost": 0.0}
     tick_results: list[dict[str, Any]] = []
     previous_adoption = 0.0
     for tick in range(1, config.ticks + 1):
-        result, negative_signals = _simulate_tick(
+        result, negative_signals, inventory = _simulate_tick(
             states, graph, config, tick=tick, seed=sim_seed, previous_adoption=previous_adoption,
-            negative_signals=negative_signals,
+            negative_signals=negative_signals, inventory=inventory,
         )
         tick_results.append(result)
         previous_adoption = result["adoption_rate"]
     all_outcomes = [item for tick in tick_results for item in tick["outcomes"]]
     final_tick = tick_results[-1]
+    economy_rows = [tick["economy"] for tick in tick_results]
+    economy = {
+        "gross_revenue": round(sum(row["gross_revenue"] for row in economy_rows), 6),
+        "maroo_fee": round(sum(row["maroo_fee"] for row in economy_rows), 6),
+        "maroo_fee_rate": config.maroo_fee_rate,
+        "maroo_fee_fixed": config.maroo_fee_fixed,
+        "storage_cost": round(sum(row["storage_cost"] for row in economy_rows), 6),
+        "storage_cost_rate": config.storage_cost_rate,
+        "unit_cost": config.unit_cost,
+        "warranty_cost": round(sum(row["warranty_cost"] for row in economy_rows), 6),
+        "expiry_loss": round(sum(row["expiry_loss"] for row in economy_rows), 6),
+        "expiry_total_loss": round(sum(row["expiry_loss"] for row in economy_rows), 6),
+        "sold_units": sum(row["sold_units"] for row in economy_rows),
+        "expired_units": round(sum(row["expired_units"] for row in economy_rows), 6),
+        "remaining_inventory_units": round(inventory["units"], 6),
+        "inventory_stage": final_tick["economy"]["inventory_stage"],
+        "shelf_life_remaining_hours": final_tick["economy"]["shelf_life_remaining_hours"],
+        "customer_trust": final_tick["economy"]["customer_trust"],
+    }
+    economy["total_cost"] = round(
+        economy["maroo_fee"] + economy["storage_cost"] + economy["warranty_cost"]
+        + economy["expiry_loss"] + economy["sold_units"] * config.unit_cost,
+        6,
+    )
+    economy["profit"] = round(economy["gross_revenue"] - economy["total_cost"], 6)
     result = {
-        "engine": "codbeing-human30-environment-v1",
+        "engine": "codbeing-human30-environment-v2-round4",
         "seed": cohort_seed,
         "sim_seed": int(sim_seed),
         "cohort_size": len(states),
@@ -491,8 +650,17 @@ def simulate_environment(
         "failure_count": final_tick["failure_count"],
         "failure_reasons": final_tick["failure_reasons"],
         "hidden_defect_count": sum(item["hidden_defect_count"] for item in tick_results),
+        "forum_posts": sum(len(tick.get("forum", {}).get("posts", [])) for tick in tick_results),
+        "forum_exposures": sum(len(tick.get("forum", {}).get("exposures", [])) for tick in tick_results),
+        "forum": {
+            "posts": [post for tick in tick_results for post in tick.get("forum", {}).get("posts", [])],
+            "exposures": [exposure for tick in tick_results for exposure in tick.get("forum", {}).get("exposures", [])],
+            "post_count": sum(len(tick.get("forum", {}).get("posts", [])) for tick in tick_results),
+            "exposure_count": sum(len(tick.get("forum", {}).get("exposures", [])) for tick in tick_results),
+        },
         "final_outcomes": final_tick["outcomes"],
         "causal_failure_attribution": attribute_failures(result=None, outcomes=final_tick["outcomes"]),
+        "economy": economy,
     }
     return result
 

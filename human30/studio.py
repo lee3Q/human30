@@ -17,6 +17,7 @@ from human30.catalog import list_scenarios, list_stages
 from human30.counterfactual import AXIS_DESCRIPTIONS, run_counterfactual
 from human30.environment import DEFAULT_RULES, compare_environments, simulate_environment
 from human30.generator import generate_cohort, list_seeds, load_cohort, save_cohort
+from human30.market import optimize_policy, simulate_multi_shop_market
 from human30.prompt_compiler import compile_prompt
 from human30.simulator import interrogate_character, run_multi_simulation, simulate_scene
 
@@ -191,6 +192,64 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
                 ticks=int(ticks) if ticks is not None else None,
             )
             return 200, {"mode": "single", "result": result}
+
+        if method == "POST" and path in (
+            "/api/market", "/api/market/simulate", "/api/market/compare",
+        ):
+            seed = int(body.get("seed", 1))
+            sim_seed = int(body.get("sim_seed", 42))
+            shops = body.get("shops")
+            if shops is not None and not isinstance(shops, list):
+                return 400, {"error": "shops must be a JSON array"}
+            if shops is not None and any(not isinstance(shop, dict) for shop in shops):
+                return 400, {"error": "each shop must be a JSON object"}
+            base_rules = body.get("rules", body.get("base_rules", {}))
+            if not isinstance(base_rules, dict):
+                return 400, {"error": "rules and base_rules must be JSON objects"}
+            result = simulate_multi_shop_market(
+                seed, shops=shops, base_rules=base_rules,
+                seed=seed, sim_seed=sim_seed, ticks=int(body.get("ticks", 1)),
+                max_iterations=int(body.get("max_iterations", 12)),
+            )
+            if path.endswith("compare"):
+                alternate_shops = body.get("intervention_shops", body.get("shops_b", shops))
+                if alternate_shops is not None and not isinstance(alternate_shops, list):
+                    return 400, {"error": "intervention_shops and shops_b must be JSON arrays"}
+                if alternate_shops is not None and any(not isinstance(shop, dict) for shop in alternate_shops):
+                    return 400, {"error": "each intervention shop must be a JSON object"}
+                intervention_rules = body.get("intervention_rules", {})
+                if not isinstance(intervention_rules, dict):
+                    return 400, {"error": "intervention_rules must be a JSON object"}
+                intervention = simulate_multi_shop_market(
+                    seed, shops=alternate_shops, base_rules=intervention_rules,
+                    seed=seed, sim_seed=sim_seed, ticks=int(body.get("ticks", 1)),
+                    max_iterations=int(body.get("max_iterations", 12)),
+                )
+                return 200, {
+                    "mode": "compare", "baseline": result, "intervention": intervention,
+                    "diff": {
+                        "profit_delta": round(intervention["aggregate"]["profit"] - result["aggregate"]["profit"], 6),
+                        "customer_trust_delta": round(intervention["aggregate"]["customer_trust"] - result["aggregate"]["customer_trust"], 6),
+                    },
+                }
+            return 200, {"mode": "market", "result": result}
+
+        if method == "POST" and path in (
+            "/api/policy/optimize", "/api/environment/optimize", "/api/optimizer",
+        ):
+            seed = int(body.get("seed", 1))
+            base_rules = body.get("rules", body.get("base_rules", {}))
+            if not isinstance(base_rules, dict):
+                return 400, {"error": "rules and base_rules must be JSON objects"}
+            result = optimize_policy(
+                seed, base_rules=base_rules,
+                prices=body.get("prices"), price_grid=body.get("price_grid"),
+                urgency_markdowns=body.get("urgency_markdowns", body.get("urgency_grid")),
+                warranty_enforcements=body.get("warranty_enforcements"), warranty_grid=body.get("warranty_grid"),
+                seed=seed, sim_seed=int(body.get("sim_seed", 42)),
+                rounds=int(body.get("rounds", 4)), ticks=int(body.get("ticks", 2)),
+            )
+            return 200, {"mode": "optimizer", "result": result, "pareto_frontier": result["pareto_frontier"]}
 
         if method == "POST" and path == "/api/prompt":
             seed = int(body.get("seed", 1))

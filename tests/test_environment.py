@@ -112,6 +112,70 @@ class EnvironmentLabTests(unittest.TestCase):
         self.assertIn("diff", response)
         self.assertEqual(response["result"]["seed"], 1)
 
+    def test_round4_expiry_records_remaining_goods_as_total_loss(self):
+        result = simulate_environment(
+            1,
+            sim_seed=42,
+            rounds=1,
+            ticks=4,
+            rules={
+                "fee_rate": 1.0,
+                "hidden_defect_rate": 0.0,
+                "shelf_life_hours": 3,
+                "shelf_stage_hours": 1,
+            },
+        )
+
+        self.assertEqual(result["ticks"][-1]["economy"]["inventory_stage"], "expired")
+        self.assertEqual(result["economy"]["expired_units"], 30.0)
+        self.assertEqual(result["economy"]["expiry_loss"], 3_000.0)
+
+    def test_maroo_fee_has_percentage_and_fixed_per_sale_components(self):
+        result = simulate_environment(
+            1,
+            sim_seed=42,
+            rounds=4,
+            ticks=1,
+            rules={"fee_rate": 0.0, "hidden_defect_rate": 0.0, "warranty_enforcement": 0.0},
+        )
+        economy = result["economy"]
+        expected = economy["gross_revenue"] * 0.01 + economy["sold_units"] * 210.0
+
+        self.assertGreater(economy["sold_units"], 0)
+        self.assertEqual(economy["maroo_fee"], round(expected, 6))
+
+    def test_hidden_defect_only_reaches_forum_after_a_completed_purchase(self):
+        result = simulate_environment(
+            1,
+            sim_seed=42,
+            rounds=1,
+            ticks=1,
+            rules={"fee_rate": 1.0, "hidden_defect_rate": 1.0},
+        )
+        outcomes = result["final_outcomes"]
+
+        self.assertTrue(all(not row["transaction_completed"] for row in outcomes))
+        self.assertTrue(all(not row["defect_reported"] for row in outcomes))
+        self.assertEqual(result["ticks"][0]["word_of_mouth_signals"], {})
+
+    def test_round4_shelf_states_and_hourly_storage_are_accounted(self):
+        result = simulate_environment(
+            1,
+            sim_seed=42,
+            rounds=1,
+            ticks=4,
+            rules={
+                "fee_rate": 1.0,
+                "hidden_defect_rate": 0.0,
+                "shelf_life_hours": 3,
+                "shelf_stage_hours": 1,
+            },
+        )
+
+        self.assertEqual([tick["economy"]["inventory_stage"] for tick in result["ticks"]], ["A", "B", "C", "expired"])
+        self.assertEqual(result["economy"]["storage_cost"], 45.0)
+        self.assertEqual(result["economy"]["expiry_total_loss"], 3_000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

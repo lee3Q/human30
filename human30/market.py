@@ -1,0 +1,273 @@
+"""Round 4 competitive shop and policy experiments.
+
+The market helpers keep all choices deterministic for a fixed cohort and seed.
+They consume the environment engine so shop comparisons and policy sweeps carry
+the same perishable commerce and word-of-mouth accounting as a single shop.
+"""
+
+from __future__ import annotations
+
+from itertools import product
+from typing import Any, Iterable, Mapping, Sequence
+
+from human30.environment import (
+    EnvironmentRules,
+    _clamp,
+    _stable_int,
+    build_judgment_states,
+    simulate_environment,
+)
+from human30.generator import load_cohort
+
+
+def _float_grid(values: Iterable[Any] | None, default: Sequence[float]) -> list[float]:
+    source = default if values is None else values
+    result = []
+    for value in source:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number == number and abs(number) != float("inf"):
+            result.append(number)
+    return sorted(set(result)) or list(default)
+
+
+def _shop_rules(shop: Mapping[str, Any], base_rules: Mapping[str, Any] | None) -> dict[str, Any]:
+    rules = dict(base_rules or {})
+    for key in (
+        "base_price", "fee_rate", "warranty_enforcement", "urgency_markdown",
+        "hidden_defect_rate", "certified_quality", "certified_quality_bonus",
+        "maroo_fee_rate", "maroo_fee_fixed", "storage_cost_rate", "unit_cost",
+        "shelf_life_hours", "shelf_stage_hours", "word_of_mouth_rate",
+    ):
+        if key in shop:
+            rules[key] = shop[key]
+    return rules
+
+
+def _shop_price(shop: Mapping[str, Any], rules: EnvironmentRules) -> float:
+    base_price = float(shop.get("base_price", rules.base_price))
+    return round(max(0.01, base_price * (1.0 + rules.fee_rate) * (1.0 - rules.urgency_markdown)), 2)
+
+
+def _customer_cohort(cohort_or_seed: dict[str, Any] | int, persona_ids: Sequence[int]) -> dict[str, Any]:
+    """Build the shop simulation input from the personas allocated to a shop."""
+    cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, dict) else cohort_or_seed
+    wanted = {int(persona_id) for persona_id in persona_ids}
+    characters = [character for character in cohort["characters"] if int(character["id"]) in wanted]
+    return {"seed": int(cohort.get("seed", 1)), "characters": characters}
+
+
+def _customer_choice(
+    state: Mapping[str, Any], shops: Sequence[Mapping[str, Any]], prices: Mapping[str, float],
+) -> tuple[str | None, dict[str, float]]:
+    scores: dict[str, float] = {}
+    for shop in shops:
+        shop_id = str(shop["shop_id"])
+        price = prices[shop_id]
+        reputation = _clamp(float(shop.get("reputation", 0.5)))
+        trust_weight = 0.14 + state["trust_memory"] * 0.24
+        affordability = _clamp(state["budget"] / max(price, 1.0))
+        score = (
+            affordability * 0.45
+            + state["urgency"] * 0.14
+            + reputation * trust_weight
+            + state["fairness_sensitivity"] * (0.13 if price <= state["budget"] else -0.08)
+            + state["risk_tolerance"] * float(shop.get("quality_signal", reputation)) * 0.12
+        )
+        scores[shop_id] = round(score, 8)
+    eligible = [shop_id for shop_id, score in scores.items() if score >= 0.5]
+    if not eligible:
+        return None, scores
+    return min(eligible, key=lambda shop_id: (-scores[shop_id], prices[shop_id], shop_id)), scores
+
+
+def simulate_multi_shop_market(
+    cohort_or_seed: dict[str, Any] | int = 1,
+    *,
+    shops: Sequence[Mapping[str, Any]] | None = None,
+    base_rules: Mapping[str, Any] | EnvironmentRules | None = None,
+    seed: int | None = None,
+    sim_seed: int = 42,
+    ticks: int = 1,
+    max_iterations: int = 12,
+) -> dict[str, Any]:
+    """Solve a deterministic Bertrand-style allocation with reputation effects."""
+    supplied = list(shops) if shops is not None else [
+        {"shop_id": "shop-a", "base_price": 96.0, "reputation": 0.50},
+        {"shop_id": "shop-b", "base_price": 100.0, "reputation": 0.70},
+    ]
+    if not supplied:
+        raise ValueError("at least one shop is required")
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(supplied):
+        shop = dict(raw)
+        shop_id = str(shop.get("shop_id", f"shop-{index + 1}"))
+        if shop_id in seen:
+            raise ValueError(f"duplicate shop_id: {shop_id}")
+        seen.add(shop_id)
+        shop["shop_id"] = shop_id
+        shop["reputation"] = _clamp(float(shop.get("reputation", 0.5)))
+        normalized.append(shop)
+    rules = base_rules.as_dict() if isinstance(base_rules, EnvironmentRules) else dict(base_rules or {})
+    config = EnvironmentRules.from_mapping(rules)
+    states = build_judgment_states(cohort_or_seed, seed=seed)
+    prices = {str(shop["shop_id"]): _shop_price(shop, config) for shop in normalized}
+    price_history: list[dict[str, float]] = []
+    for iteration in range(max(1, min(50, int(max_iterations)))):
+        price_history.append(dict(prices))
+        shares = {shop_id: 0 for shop_id in prices}
+        choices: dict[int, str | None] = {}
+        for state in states:
+            choice, _ = _customer_choice(state, normalized, prices)
+            choices[int(state["persona_id"])] = choice
+            if choice is not None:
+                shares[choice] += 1
+        changed = False
+        proposed = dict(prices)
+        for shop in normalized:
+            shop_id = str(shop["shop_id"])
+            rival_prices = [value for rival_id, value in prices.items() if rival_id != shop_id]
+            if not rival_prices:
+                continue
+            reputation = float(shop.get("reputation", 0.5))
+            target = min(rival_prices) - (0.5 if reputation <= 0.55 else -0.25)
+            target = max(0.01, round(target, 2))
+            if shares[shop_id] == 0 and target < prices[shop_id]:
+                proposed[shop_id] = target
+                changed = True
+            elif shares[shop_id] > 0 and reputation > 0.6:
+                proposed[shop_id] = round(min(prices[shop_id] + 0.5, max(prices.values())), 2)
+                changed = changed or proposed[shop_id] != prices[shop_id]
+        prices = proposed
+        if not changed:
+            break
+    equilibrium_iteration = len(price_history)
+    price_history.append(dict(prices))
+
+    # Use the shared engine for each shop's allocated customers so fixed fees,
+    # inventory loss, and word-of-mouth costs are charged to actual buyers.
+    shop_rows: list[dict[str, Any]] = []
+    customer_rows: list[dict[str, Any]] = []
+    allocations: dict[str, list[int]] = {str(shop["shop_id"]): [] for shop in normalized}
+    for state in states:
+        choice, scores = _customer_choice(state, normalized, prices)
+        if choice is not None:
+            allocations[choice].append(int(state["persona_id"]))
+        customer_rows.append({
+            "persona_id": int(state["persona_id"]), "shop_id": choice,
+            "scores": scores, "decision_trace": [
+                {"step": "compare_prices", "prices": dict(prices)},
+                {"step": "score_shops", "scores": scores},
+                {"step": "select_shop", "selected": choice},
+            ],
+        })
+    for shop in normalized:
+        shop_id = str(shop["shop_id"])
+        shop_simulation_rules = _shop_rules({**shop, "base_price": prices[shop_id]}, rules)
+        shop_simulation_rules.update({
+            "fee_rate": 0.0,
+            "urgency_markdown": 0.0,
+            "dynamic_pricing": 0.0,
+        })
+        shop_result = simulate_environment(
+            _customer_cohort(cohort_or_seed, allocations[shop_id]),
+            seed=seed,
+            sim_seed=_stable_int(sim_seed, shop_id) % (2**31),
+            rules=shop_simulation_rules,
+            ticks=ticks,
+        )
+        units = len(allocations[shop_id])
+        ratio = units / max(1, len(states))
+        gross_revenue = shop_result["economy"]["gross_revenue"]
+        cost = shop_result["economy"]["total_cost"]
+        shop_rows.append({
+            "shop_id": shop_id, "reputation": shop["reputation"], "price": prices[shop_id],
+            "market_share": round(ratio, 6), "customers": allocations[shop_id],
+            "settlement_rate": shop_result["settlement_rate"],
+            "customer_trust": shop_result["economy"]["customer_trust"],
+            "profit": round(gross_revenue - cost, 6), "gross_revenue": gross_revenue,
+            "economy": shop_result["economy"], "simulation": shop_result,
+        })
+    total_profit = round(sum(row["profit"] for row in shop_rows), 6)
+    trust = round(sum(row["customer_trust"] * row["market_share"] for row in shop_rows), 6)
+    return {
+        "engine": "codbeing-human30-market-v1",
+        "seed": int(seed if seed is not None else (cohort_or_seed.get("seed", 1) if isinstance(cohort_or_seed, dict) else cohort_or_seed)),
+        "sim_seed": int(sim_seed), "cohort_size": len(states),
+        "shops": shop_rows, "customer_outcomes": customer_rows,
+        "allocations": allocations, "prices": prices, "price_history": price_history,
+        "equilibrium": {
+            "type": "bertrand_reputation_differentiated", "stable": equilibrium_iteration < max_iterations,
+            "iterations": equilibrium_iteration, "price_war": len(normalized) > 1,
+        },
+        "aggregate": {"profit": total_profit, "customer_trust": trust,
+                       "market_coverage": round(sum(row["market_share"] for row in shop_rows), 6)},
+    }
+
+
+def _is_dominated(candidate: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    return (
+        other["profit"] >= candidate["profit"]
+        and other["customer_trust"] >= candidate["customer_trust"]
+        and (other["profit"] > candidate["profit"] or other["customer_trust"] > candidate["customer_trust"])
+    )
+
+
+def optimize_policy(
+    cohort_or_seed: dict[str, Any] | int = 1,
+    *,
+    base_rules: Mapping[str, Any] | EnvironmentRules | None = None,
+    prices: Iterable[Any] | None = None,
+    urgency_markdowns: Iterable[Any] | None = None,
+    warranty_enforcements: Iterable[Any] | None = None,
+    price_grid: Iterable[Any] | None = None,
+    warranty_grid: Iterable[Any] | None = None,
+    seed: int | None = None,
+    sim_seed: int = 42,
+    rounds: int = 4,
+    ticks: int = 2,
+) -> dict[str, Any]:
+    """Sweep policy levers and return the profit/trust Pareto frontier."""
+    base = base_rules.as_dict() if isinstance(base_rules, EnvironmentRules) else dict(base_rules or {})
+    config = EnvironmentRules.from_mapping(base)
+    price_values = _float_grid(price_grid if price_grid is not None else prices, (config.base_price * 0.85, config.base_price, config.base_price * 1.15))
+    urgency_values = _float_grid(urgency_markdowns, (0.0, 0.08, 0.16))
+    warranty_values = _float_grid(warranty_grid if warranty_grid is not None else warranty_enforcements, (0.2, 0.55, 0.9))
+    rows: list[dict[str, Any]] = []
+    for price, urgency, warranty in product(price_values, urgency_values, warranty_values):
+        rules = {**config.as_dict(), "base_price": price, "urgency_markdown": _clamp(urgency), "warranty_enforcement": _clamp(warranty)}
+        result = simulate_environment(cohort_or_seed, seed=seed, sim_seed=sim_seed, rules=rules, rounds=rounds, ticks=ticks)
+        rows.append({
+            "policy": {"base_price": round(price, 6), "urgency_markdown": round(_clamp(urgency), 6), "warranty_enforcement": round(_clamp(warranty), 6)},
+            "profit": result["economy"]["profit"], "customer_trust": result["economy"]["customer_trust"],
+            "settlement_rate": result["settlement_rate"], "defect_count": result["hidden_defect_count"],
+            "maroo_fee": result["economy"]["maroo_fee"], "expiry_loss": result["economy"]["expiry_loss"],
+        })
+    frontier = [row for row in rows if not any(_is_dominated(row, other) for other in rows if other is not row)]
+    frontier.sort(key=lambda row: (row["customer_trust"], row["profit"], row["policy"]["base_price"]))
+    for index, row in enumerate(frontier, 1):
+        row["frontier_rank"] = index
+    best_profit = max(rows, key=lambda row: (row["profit"], row["customer_trust"]))
+    best_trust = max(rows, key=lambda row: (row["customer_trust"], row["profit"]))
+    return {
+        "engine": "codbeing-human30-policy-optimizer-v1", "seed": int(seed if seed is not None else (cohort_or_seed.get("seed", 1) if isinstance(cohort_or_seed, dict) else cohort_or_seed)),
+        "sim_seed": int(sim_seed), "evaluations": rows, "evaluation_count": len(rows),
+        "pareto_frontier": frontier, "frontier": frontier,
+        "best_profit": best_profit, "best_customer_trust": best_trust,
+        "objective": "maximize profit and customer_trust", "levers": ["base_price", "urgency_markdown", "warranty_enforcement"],
+    }
+
+
+run_policy_optimizer = optimize_policy
+optimize_pricing_policy = optimize_policy
+run_multi_shop_market = simulate_multi_shop_market
+simulate_competitive_market = simulate_multi_shop_market
+
+
+__all__ = [
+    "optimize_policy", "optimize_pricing_policy", "run_multi_shop_market",
+    "run_policy_optimizer", "simulate_competitive_market", "simulate_multi_shop_market",
+]

@@ -657,6 +657,12 @@
         </div>
         <button class="btn btn-primary" onclick="runEnvironmentLab()">⚡ Baseline A × Intervention B 실행</button>
       </div>
+      <div class="panel" id="environmentTools" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-amber" onclick="exportEnvironmentReport()">⬇ 재현 가능한 JSON 리포트</button>
+        <label style="font-size:12px;color:var(--text-muted);">Persona trace</label>
+        <select id="envTraceSelect" onchange="renderPersonaTrace()"><option value="">실행 후 선택</option></select>
+        <span id="envReportMeta" role="status" style="font-size:12px;color:var(--text-muted);font-family:var(--mono);"></span>
+      </div>
       <div id="environmentResultArea"></div>
     </section>
   </div>
@@ -668,6 +674,7 @@
     let SELECTED_CHAR_ID = 1;
     let CURRENT_SCENE = null;
     let SELECTED_SIM_CHAR_ID = 1;
+    let CURRENT_ENV_REPORT = null;
 
     async function api(method, path, body = null) {
       const opts = { method, headers: { "Content-Type": "application/json" } };
@@ -676,6 +683,19 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       return data;
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+    }
+
+    function formatJson(value) {
+      return escapeHtml(JSON.stringify(value, null, 2));
     }
 
     function switchTab(name) {
@@ -1191,7 +1211,13 @@
         });
         const result = response.result;
         const diff = result.diff;
-        const flips = diff.persona_flips.slice(0, 12).map(row => `<div class="p-row"><strong>#${String(row.persona_id).padStart(2, "0")}</strong> ${row.segment} · ${row.why}</div>`).join("") || '<div class="p-row">결과 전환 없음</div>';
+        const flips = diff.persona_flips.slice(0, 12).map(row => `<div class="p-row"><strong>#${String(row.persona_id).padStart(2, "0")}</strong> ${escapeHtml(row.segment)} · ${escapeHtml(row.why)}</div>`).join("") || '<div class="p-row">결과 전환 없음</div>';
+        CURRENT_ENV_REPORT = { report_version: 1, request: {
+          seed: CURRENT_SEED, sim_seed: Number(document.getElementById("envSimSeed").value || 42),
+          rounds: Number(document.getElementById("envRounds").value || 4), ticks: Number(document.getElementById("envTicks").value || 2),
+          baseline_rules: { fee_rate: Number(document.getElementById("envBaseFee").value || 0.08) },
+          intervention_rules: { fee_rate: Number(document.getElementById("envAltFee").value || 0.04), warranty_enforcement: 0.6, urgency_markdown: 0.05 },
+        }, response };
         resultArea.innerHTML = `
           <div class="panel">
             <div class="panel-title"><span>Counterfactual Diff</span><span>Seed ${result.seed} · sim ${result.sim_seed}</span></div>
@@ -1199,16 +1225,72 @@
               <span class="chip">정착률 ${result.baseline.settlement_rate} → ${result.intervention.settlement_rate}</span>
               <span class="chip">Δ ${diff.settlement_rate_delta >= 0 ? "+" : ""}${diff.settlement_rate_delta}</span>
               <span class="chip">전환 ${diff.persona_flips.length}명</span>
-              <span class="chip">주요 실패 ${result.causal_failure_attribution.primary_failure || "없음"}</span>
+              <span class="chip">주요 실패 ${escapeHtml(result.causal_failure_attribution.primary_failure || "없음")}</span>
             </div>
             <h4 style="margin:14px 0 6px;color:var(--amber);">Persona-level causal flips</h4>
             <div class="participant-list">${flips}</div>
+            <h4 style="margin:14px 0 6px;color:var(--violet);">Env A / Env B settlement curves</h4>
+            <div id="environmentCurve" class="panel" style="padding:8px;background:var(--bg-card);"></div>
             <h4 style="margin:14px 0 6px;color:var(--cyan);">Minimal rule adjustments</h4>
-            <pre class="clinical-pre">${JSON.stringify(result.minimal_rule_adjustments, null, 2)}</pre>
+            <pre class="clinical-pre">${formatJson(result.minimal_rule_adjustments)}</pre>
           </div>`;
+        const traceSelect = document.getElementById("envTraceSelect");
+        const traces = result.intervention.final_outcomes || [];
+        traceSelect.innerHTML = traces.map(row => `<option value="${row.persona_id}">#${String(row.persona_id).padStart(2, "0")} · ${escapeHtml(row.action)}</option>`).join("");
+        document.getElementById("envReportMeta").textContent = `A/B · ${result.baseline.ticks.length} ticks · ${traces.length} personas`;
+        renderEnvironmentCurve(result);
+        renderPersonaTrace();
       } catch (error) {
-        resultArea.innerHTML = `<div class="panel" role="alert" style="color:var(--crimson);">환경 실행 실패: ${error.message}</div>`;
+        resultArea.innerHTML = `<div class="panel" role="alert" style="color:var(--crimson);">환경 실행 실패: ${escapeHtml(error.message)}</div>`;
       }
+    }
+
+    function renderEnvironmentCurve(result) {
+      const host = document.getElementById("environmentCurve");
+      if (!host) return;
+      const baseline = result.baseline.ticks.map(t => Number(t.settlement_rate || 0));
+      const intervention = result.intervention.ticks.map(t => Number(t.settlement_rate || 0));
+      const all = baseline.concat(intervention);
+      const max = Math.max(1, ...all);
+      const width = 720, height = 180, pad = 28;
+      const points = values => values.map((value, index) => {
+        const x = pad + (width - pad * 2) * (values.length <= 1 ? 0.5 : index / (values.length - 1));
+        const y = height - pad - (height - pad * 2) * value / max;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+      host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Environment A and B settlement rate curves" style="width:100%;height:auto;">
+        <line x1="${pad}" y1="${height-pad}" x2="${width-pad}" y2="${height-pad}" stroke="var(--border)" />
+        <polyline points="${points(baseline)}" fill="none" stroke="var(--cyan)" stroke-width="3" />
+        <polyline points="${points(intervention)}" fill="none" stroke="var(--amber)" stroke-width="3" />
+        <text x="${pad}" y="16" fill="var(--cyan)" font-size="12">Env A</text>
+        <text x="${pad+70}" y="16" fill="var(--amber)" font-size="12">Env B</text>
+      </svg>`;
+    }
+
+    function renderPersonaTrace() {
+      const host = document.getElementById("environmentResultArea");
+      const select = document.getElementById("envTraceSelect");
+      if (!host || !CURRENT_ENV_REPORT || !select.value) return;
+      const result = CURRENT_ENV_REPORT.response.result;
+      const id = Number(select.value);
+      const find = arm => (arm.final_outcomes || []).find(row => Number(row.persona_id) === id);
+      const baseline = find(result.baseline);
+      const intervention = find(result.intervention);
+      const trace = row => row ? [{step:"judgment", data:row.judgment}, {step:"information", data:row.information}, {step:"decision", data:{action:row.action, settled:row.settled, round:row.round, final_price:row.final_price, failure_reason:row.failure_reason}}] : [];
+      let tracePanel = document.getElementById("personaTracePanel");
+      if (!tracePanel) { tracePanel = document.createElement("div"); tracePanel.id = "personaTracePanel"; host.appendChild(tracePanel); }
+      tracePanel.className = "panel";
+      tracePanel.innerHTML = `<div class="panel-title"><span>Persona #${String(id).padStart(2, "0")} decision trace</span><span>Env A / Env B</span></div><div class="cf-grid"><pre class="clinical-pre">${formatJson(trace(baseline))}</pre><pre class="clinical-pre">${formatJson(trace(intervention))}</pre></div>`;
+    }
+
+    function exportEnvironmentReport() {
+      if (!CURRENT_ENV_REPORT) return;
+      const blob = new Blob([JSON.stringify(CURRENT_ENV_REPORT, null, 2)], { type: "application/json" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `human30-environment-${CURRENT_SEED}-${CURRENT_ENV_REPORT.request.sim_seed}.json`;
+      link.click();
+      URL.revokeObjectURL(link.href);
     }
 
     async function init() {
