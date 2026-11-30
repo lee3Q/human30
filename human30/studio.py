@@ -34,6 +34,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_REQUEST_BYTES = 1_048_576
 MAX_SEED = 2**31 - 1
 MAX_SIMULATION_TICKS = MAX_ENVIRONMENT_TICKS
+MAX_SIMULATION_RUNS = 10
 MAX_SIMULATION_ROUNDS = MAX_ENVIRONMENT_ROUNDS
 MAX_MARKET_ITERATIONS = 50
 MAX_SHOPS = 64
@@ -42,6 +43,7 @@ MAX_POLICY_EVALUATIONS = 4_096
 MAX_POLICY_TICKS = 10
 MAX_POLICY_ROUNDS = 10
 REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
+RESPONSE_WRITE_TIMEOUT_SECONDS = 5.0
 REQUEST_BODY_READ_CHUNK_SIZE = 64 * 1024
 STUDIO_REQUEST_QUEUE_SIZE = 128
 
@@ -71,6 +73,14 @@ def _bounded_int(value: Any, *, name: str, minimum: int, maximum: int) -> int:
     return parsed
 
 
+def _optional_text(value: Any, *, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    return value or None
+
+
 def _validate_grid(body: dict[str, Any], key: str) -> None:
     values = body.get(key)
     if values is None:
@@ -91,8 +101,8 @@ def _validate_policy_budget(body: dict[str, Any]) -> None:
                 return len(values)
         return 3
 
-    evaluations = size("prices", "price_grid") * size("urgency_markdowns", "urgency_grid") * size(
-        "warranty_enforcements", "warranty_grid"
+    evaluations = size("price_grid", "prices") * size("urgency_markdowns", "urgency_grid") * size(
+        "warranty_grid", "warranty_enforcements"
     )
     if evaluations > MAX_POLICY_EVALUATIONS:
         raise ValueError(f"policy grid contains at most {MAX_POLICY_EVALUATIONS} evaluations")
@@ -185,11 +195,11 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             stage_id = str(body.get("stage_id", "S01"))
             scenario_id = str(body.get("scenario_id", "SC01"))
-            custom_stimulus = body.get("custom_stimulus") or None
-            custom_stage_text = body.get("custom_stage_text") or None
+            custom_stimulus = _optional_text(body.get("custom_stimulus"), name="custom_stimulus")
+            custom_stage_text = _optional_text(body.get("custom_stage_text"), name="custom_stage_text")
             sim_seed = _bounded_int(body.get("sim_seed", 42), name="sim_seed", minimum=0, maximum=MAX_SEED)
             tick = _bounded_int(body.get("tick", 1), name="tick", minimum=1, maximum=MAX_SIMULATION_TICKS)
-            runs = _bounded_int(body.get("runs", 1), name="runs", minimum=1, maximum=MAX_SIMULATION_TICKS)
+            runs = _bounded_int(body.get("runs", 1), name="runs", minimum=1, maximum=MAX_SIMULATION_RUNS)
             provider = str(body.get("provider", "engine"))
             model = body.get("model") or None
             prior_votes = _parse_prior_votes(body.get("prior_votes"))
@@ -200,9 +210,14 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
                     cohort,
                     stage_id=stage_id,
                     scenario_id=scenario_id,
+                    custom_stage_text=custom_stage_text,
                     custom_stimulus=custom_stimulus,
                     runs=runs,
                     base_sim_seed=sim_seed,
+                    tick=tick,
+                    provider=provider,
+                    model=model,
+                    prior_votes=prior_votes,
                 )
                 return 200, {"mode": "multi", "multi": multi, "scene": multi["first_run"]}
             scene = simulate_scene(
@@ -385,7 +400,7 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
                 ]
             else:
                 char_ids = None
-            custom_stimulus = body.get("custom_stimulus") or None
+            custom_stimulus = _optional_text(body.get("custom_stimulus"), name="custom_stimulus")
             cohort = load_cohort(seed, auto_generate=True)
             res = compile_prompt(
                 cohort,
@@ -409,17 +424,35 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         return
 
-    def _send_json(self, status: int, data: dict[str, Any]) -> None:
-        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    def _send_bytes(self, status: int, content_type: str, payload: bytes, *, cache_control: str | None = None) -> None:
+        connection = getattr(self, "connection", None)
+        original_timeout: float | None = None
+        if connection is not None:
+            try:
+                original_timeout = connection.gettimeout()
+                connection.settimeout(RESPONSE_WRITE_TIMEOUT_SECONDS)
+            except OSError:
+                connection = None
         try:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
+            if cache_control is not None:
+                self.send_header("Cache-Control", cache_control)
             self.end_headers()
             self.wfile.write(payload)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except OSError:
             self.close_connection = True
+        finally:
+            if connection is not None:
+                try:
+                    connection.settimeout(original_timeout)
+                except OSError:
+                    self.close_connection = True
+
+    def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, "application/json; charset=utf-8", payload, cache_control="no-store")
 
     def _send_json_and_close(self, status: int, data: dict[str, Any]) -> None:
         self.close_connection = True
@@ -431,11 +464,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             index_file = WEB_DIR / "index.html"
             raw = index_file.read_bytes()
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", raw)
             return
         if path.startswith("/api/"):
             status, res = dispatch_api("GET", path)

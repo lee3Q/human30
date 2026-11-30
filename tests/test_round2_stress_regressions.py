@@ -146,3 +146,46 @@ def test_studio_bounds_character_ids_in_get_paths():
 
     assert status == 400
     assert "character id" in response["error"]
+
+
+@pytest.mark.parametrize("field", ["custom_stage_text", "custom_stimulus"])
+@pytest.mark.parametrize("value", [True, 1, 1.5, float("nan"), {"text": "bad"}, ["bad"]])
+def test_studio_rejects_non_string_custom_simulation_text(field, value):
+    status, response = dispatch_api("POST", "/api/simulate", {field: value})
+
+    assert status == 400
+    assert response["error"] == f"{field} must be a string"
+
+
+def test_multi_simulation_preserves_custom_stage_and_prior_votes():
+    status, response = dispatch_api(
+        "POST",
+        "/api/simulate",
+        {
+            "runs": 2,
+            "tick": 7,
+            "custom_stage_text": "ROUND18_STAGE_SENTINEL",
+            "custom_stimulus": "ROUND18_STIMULUS_SENTINEL",
+            "prior_votes": {"9": 1},
+        },
+    )
+
+    assert status == 200
+    scene = response["scene"]
+    assert scene["tick"] == 7
+    assert scene["stage"]["title"] == "ROUND18_STAGE_SENTINEL"
+    assert scene["scenario"]["prompt_stimulus"] == "ROUND18_STIMULUS_SENTINEL"
+
+
+def test_studio_rejects_multi_simulation_runs_above_engine_limit():
+    status, response = dispatch_api("POST", "/api/simulate", {"runs": 11})
+
+    assert status == 400
+    assert "runs" in response["error"]
+
+
+def test_prompt_rejects_non_string_custom_stimulus():
+    status, response = dispatch_api("POST", "/api/prompt", {"custom_stimulus": {"bad": True}})
+
+    assert status == 400
+    assert response["error"] == "custom_stimulus must be a string"

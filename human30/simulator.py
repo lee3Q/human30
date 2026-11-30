@@ -716,9 +716,14 @@ def run_multi_simulation(
     *,
     stage_id: str = "S01",
     scenario_id: str = "SC01",
+    custom_stage_text: str | None = None,
     custom_stimulus: str | None = None,
     runs: int = 5,
     base_sim_seed: int = 42,
+    tick: int = 1,
+    provider: str = "engine",
+    model: str | None = None,
+    prior_votes: dict[int, int] | None = None,
 ) -> dict[str, Any]:
     """Run the same scenario multiple times to observe structural invariance vs stochastic drift."""
     runs = max(2, min(10, int(runs)))
@@ -728,9 +733,13 @@ def run_multi_simulation(
             cohort,
             stage_id=stage_id,
             scenario_id=scenario_id,
+            custom_stage_text=custom_stage_text,
             custom_stimulus=custom_stimulus,
             sim_seed=base_sim_seed + i * 17,
-            tick=1,
+            tick=tick,
+            provider=provider,
+            model=model,
+            prior_votes=prior_votes,
         )
         for i in range(runs)
     ]

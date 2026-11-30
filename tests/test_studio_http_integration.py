@@ -431,6 +431,24 @@ def test_http_response_write_disconnect_is_quiet():
     assert handler.close_connection is True
 
 
+def test_static_response_write_disconnect_is_quiet():
+    class BrokenWriter:
+        def write(self, _payload):
+            raise OSError("client disconnected")
+
+    handler = object.__new__(StudioRequestHandler)
+    handler.path = "/"
+    handler.wfile = BrokenWriter()
+    handler.close_connection = False
+    handler.send_response = lambda _status: None
+    handler.send_header = lambda _name, _value: None
+    handler.end_headers = lambda: None
+
+    StudioRequestHandler.do_GET(handler)
+
+    assert handler.close_connection is True
+
+
 def test_http_rejects_nonstandard_json_constants_and_duplicate_keys(studio_base_url):
     parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
     assert parsed

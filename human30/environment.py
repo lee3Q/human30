@@ -345,7 +345,7 @@ def _build_social_graph(ids: Iterable[int], seed: int, density: float) -> dict[i
     graph = {item: set() for item in ids}
     rng = random.Random(_stable_int("social", seed, density))
     for index, left in enumerate(ids):
-        if len(ids) > 1:
+        if density > 0.0 and len(ids) > 1:
             right = ids[(index + 1) % len(ids)]
             graph[left].add(right)
             graph[right].add(left)
@@ -601,14 +601,15 @@ def _simulate_tick(
         if accepted and hidden_defect:
             reason = "defect_shock"
             action = "settled_then_defect"
-            for neighbor in graph.get(persona_id, []):
-                next_negative[neighbor] = _clamp(next_negative.get(neighbor, 0.0) + rules.word_of_mouth_rate)
-                forum_exposures.append({
-                    "source_persona_id": persona_id,
-                    "target_persona_id": neighbor,
-                    "signal": round(next_negative[neighbor], 6),
-                    "sentiment": "negative",
-                })
+            if rules.word_of_mouth_rate > 0.0:
+                for neighbor in graph.get(persona_id, []):
+                    next_negative[neighbor] = _clamp(next_negative.get(neighbor, 0.0) + rules.word_of_mouth_rate)
+                    forum_exposures.append({
+                        "source_persona_id": persona_id,
+                        "target_persona_id": neighbor,
+                        "signal": round(next_negative[neighbor], 6),
+                        "sentiment": "negative",
+                    })
             forum_posts.append({
                 "persona_id": persona_id,
                 "reach": graph.get(persona_id, []),

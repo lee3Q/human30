@@ -86,6 +86,18 @@ class EnvironmentLabTests(unittest.TestCase):
         self.assertTrue(shock_events)
         self.assertTrue(result["ticks"][1]["word_of_mouth_signals"])
 
+    def test_zero_social_density_has_no_edges_or_contagion_exposures(self):
+        result = simulate_environment(
+            1,
+            sim_seed=3,
+            rounds=4,
+            ticks=1,
+            rules={"social_graph_density": 0.0, "hidden_defect_rate": 1.0, "word_of_mouth_rate": 0.0},
+        )
+
+        self.assertEqual(sum(len(neighbors) for neighbors in result["social_graph"].values()), 0)
+        self.assertEqual(result["forum"]["exposure_count"], 0)
+
     def test_studio_rejects_non_object_environment_rules(self):
         status, response = dispatch_api(
             "POST",

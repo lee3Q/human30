@@ -90,6 +90,12 @@ def test_policy_optimizer_rejects_non_iterable_direct_grid():
         optimize_policy(1, prices=100)
 
 
+@pytest.mark.parametrize("invalid", [[100, "bad"], [100, True], [100, float("nan")]])
+def test_policy_optimizer_rejects_malformed_grid_values(invalid):
+    with pytest.raises(ValueError, match="finite numbers"):
+        optimize_policy(1, price_grid=invalid)
+
+
 def test_market_rejects_fractional_simulation_seeds():
     with pytest.raises(ValueError, match="sim_seed"):
         simulate_multi_shop_market(1, sim_seed=1.5)
@@ -131,3 +137,29 @@ def test_studio_market_and_optimizer_routes_return_reproducible_payloads():
     assert first == second
     assert first["mode"] == "optimizer"
     assert first["pareto_frontier"]
+
+
+def test_studio_policy_budget_matches_alias_precedence():
+    values = list(range(32))
+    status, response = dispatch_api(
+        "POST",
+        "/api/policy/optimize",
+        {
+            "prices": [100],
+            "price_grid": values,
+            "urgency_markdowns": values,
+            "urgency_grid": [0],
+            "warranty_enforcements": [0],
+            "warranty_grid": values,
+            "ticks": 1,
+        },
+    )
+
+    assert status == 400
+    assert "at most 4096" in response["error"]
+
+
+def test_market_reports_convergence_when_the_iteration_budget_is_one():
+    result = simulate_multi_shop_market(1, shops=[{"shop_id": "only"}], max_iterations=1)
+
+    assert result["equilibrium"]["stable"] is True

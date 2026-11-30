@@ -57,13 +57,14 @@ def _float_grid(values: Iterable[Any] | None, default: Sequence[float]) -> list[
         if index >= MAX_POLICY_GRID_VALUES:
             raise ValueError(f"policy grid contains at most {MAX_POLICY_GRID_VALUES} values")
         if isinstance(value, bool):
-            continue
+            raise ValueError("policy grid values must be finite numbers")
         try:
             number = float(value)
-        except (TypeError, ValueError):
-            continue
-        if number == number and abs(number) != float("inf"):
-            result.append(number)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("policy grid values must be finite numbers") from exc
+        if not math.isfinite(number):
+            raise ValueError("policy grid values must be finite numbers")
+        result.append(number)
     if result:
         return sorted(set(result))
     if explicit:
@@ -188,6 +189,7 @@ def simulate_multi_shop_market(
     max_iterations = _bounded_policy_count(
         max_iterations, name="max_iterations", maximum=MAX_MARKET_ITERATIONS,
     )
+    converged = False
     for iteration in range(max_iterations):
         price_history.append(dict(prices))
         shares = {shop_id: 0 for shop_id in prices}
@@ -215,6 +217,7 @@ def simulate_multi_shop_market(
                 changed = changed or proposed[shop_id] != prices[shop_id]
         prices = proposed
         if not changed:
+            converged = True
             break
     equilibrium_iteration = len(price_history)
     price_history.append(dict(prices))
@@ -272,7 +275,7 @@ def simulate_multi_shop_market(
         "shops": shop_rows, "customer_outcomes": customer_rows,
         "allocations": allocations, "prices": prices, "price_history": price_history,
         "equilibrium": {
-            "type": "bertrand_reputation_differentiated", "stable": equilibrium_iteration < max_iterations,
+            "type": "bertrand_reputation_differentiated", "stable": converged,
             "iterations": equilibrium_iteration, "price_war": len(normalized) > 1,
         },
         "aggregate": {"profit": total_profit, "customer_trust": trust,
