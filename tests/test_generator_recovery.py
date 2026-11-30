@@ -1,6 +1,7 @@
 """Recovery and replay invariants for the library cohort store."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 import time
 
 from human30 import generator
@@ -28,3 +29,13 @@ def test_auto_generated_seed_is_created_once_under_concurrent_replay(tmp_path, m
     assert calls == 1
     assert all(result == results[0] for result in results)
     assert generator.load_cohort(123, runs_dir=tmp_path) == results[0]
+
+
+def test_auto_generated_seed_recovers_from_truncated_json(tmp_path):
+    seed_path = tmp_path / "seed_123.json"
+    seed_path.write_text('{"seed": 123, "characters": [', encoding="utf-8")
+
+    recovered = generator.load_cohort(123, runs_dir=tmp_path, auto_generate=True)
+
+    assert recovered["seed"] == 123
+    assert json.loads(seed_path.read_text(encoding="utf-8")) == recovered

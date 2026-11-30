@@ -891,15 +891,23 @@ def load_cohort(seed: int | str | Path, runs_dir: Path | None = None, *, auto_ge
         return json.loads(path.read_text(encoding="utf-8"))
     seed_int = int(seed)
     path = rdir / f"seed_{seed_int:03d}.json"
-    if not path.exists() and auto_generate:
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if not auto_generate:
+                raise
+    if auto_generate:
         with _GENERATION_LOCK:
-            if not path.exists():
-                cohort = generate_cohort(seed_int)
-                save_cohort(cohort, path, force=True)
-                return cohort
-    if not path.exists():
-        raise FileNotFoundError(f"Seed {seed_int} not found at {path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+            if path.exists():
+                try:
+                    return json.loads(path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    pass
+            cohort = generate_cohort(seed_int)
+            save_cohort(cohort, path, force=True)
+            return cohort
+    raise FileNotFoundError(f"Seed {seed_int} not found at {path}")
 
 
 def list_seeds(runs_dir: Path | None = None) -> list[dict[str, Any]]:

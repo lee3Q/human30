@@ -139,3 +139,10 @@ def test_studio_rejects_non_array_prompt_character_ids():
 
     assert status == 400
     assert "char_ids" in response["error"]
+
+
+def test_studio_bounds_character_ids_in_get_paths():
+    status, response = dispatch_api("GET", "/api/cohorts/1/character/101")
+
+    assert status == 400
+    assert "character id" in response["error"]

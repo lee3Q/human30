@@ -142,7 +142,7 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
         m_char = re.match(r"^/api/cohorts/(\d+)/character/(\d+)$", path)
         if method == "GET" and m_char:
             seed = _bounded_int(m_char.group(1), name="seed", minimum=0, maximum=MAX_SEED)
-            cid = int(m_char.group(2))
+            cid = _bounded_int(m_char.group(2), name="character id", minimum=1, maximum=MAX_COHORT_SIZE)
             cohort = load_cohort(seed, auto_generate=True)
             by_id = {c["id"]: c for c in cohort["characters"]}
             if cid not in by_id:
@@ -425,7 +425,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
-        raw_length = self.headers.get("Content-Length", "0")
+        get_all = getattr(self.headers, "get_all", None)
+        content_lengths = get_all("Content-Length") if callable(get_all) else [self.headers.get("Content-Length", "0")]
+        content_lengths = content_lengths or ["0"]
+        if len(content_lengths) != 1:
+            self._send_json(400, {"error": "Multiple Content-Length headers are not supported"})
+            return
+        if self.headers.get("Transfer-Encoding"):
+            self._send_json(400, {"error": "Transfer-Encoding requests are not supported"})
+            return
+        raw_length = content_lengths[0]
         if re.fullmatch(r"[0-9]+", raw_length.strip()) is None:
             self._send_json(400, {"error": "Invalid Content-Length header"})
             return

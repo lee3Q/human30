@@ -199,6 +199,25 @@ def test_http_rejects_malformed_and_oversized_content_length(studio_base_url):
     response.read()
     connection.close()
 
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/environment")
+    connection.putheader("Content-Length", "2")
+    connection.putheader("Content-Length", "3")
+    connection.endheaders(b"{}")
+    response = connection.getresponse()
+    assert response.status == 400
+    response.read()
+    connection.close()
+
+    connection = HTTPConnection(host, port, timeout=5)
+    connection.putrequest("POST", "/api/environment")
+    connection.putheader("Transfer-Encoding", "chunked")
+    connection.endheaders()
+    response = connection.getresponse()
+    assert response.status == 400
+    response.read()
+    connection.close()
+
 
 def test_http_rejects_truncated_body_without_waiting_for_full_content_length(studio_base_url):
     parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
