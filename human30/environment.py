@@ -569,6 +569,14 @@ def _flip_reason(before: Mapping[str, Any], after: Mapping[str, Any], delta: Map
             return "fairness_sensitive_rule_change"
         return "negotiation_rule_change"
     if before.get("failure_reason") != after.get("failure_reason"):
+        if any(key in delta for key in ("base_price", "fee_rate", "urgency_markdown")):
+            return "price_or_fee_relief"
+        if "hidden_defect_rate" in delta or delta.get("certified_quality") is True:
+            return "defect_risk_reduction"
+        if "warranty_enforcement" in delta:
+            return "trust_or_quality_evidence"
+        if any(key in delta for key in ("counter_offer_step", "max_rounds")):
+            return "negotiation_rule_change"
         return "failure_mechanism_shift"
     return "no_outcome_flip"
 

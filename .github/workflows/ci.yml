@@ -20,8 +20,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - run: python -m pip install pytest -e .
       - run: python -m pytest tests/ -q
+      - run: python -m benchmarks.counterfactual_benchmark --max-seconds 0.95
       - run: human30 catalog
       - run: human30 simulate --seed 1 --stage S01 --scenario SC01 --char 9
   pipeline-smoke:

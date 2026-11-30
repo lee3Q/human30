@@ -1,0 +1,165 @@
+"""End-to-end smoke coverage for the zero-dependency Web Studio server."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import threading
+from http.server import ThreadingHTTPServer
+from typing import Any
+from urllib.request import Request, urlopen
+
+import pytest
+
+from human30.studio import StudioRequestHandler
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture()
+def studio_base_url():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StudioRequestHandler)
+    thread = threading.Thread(target=server.serve_forever, name="human30-studio-test", daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def _request(base_url: str, method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, dict[str, str], Any]:
+    data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = Request(
+        f"{base_url}{path}",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method=method,
+    )
+    with urlopen(request, timeout=15) as response:
+        raw = response.read()
+        headers = {key.lower(): value for key, value in response.headers.items()}
+        if headers.get("content-type", "").startswith("application/json"):
+            return response.status, headers, json.loads(raw.decode("utf-8"))
+        return response.status, headers, raw.decode("utf-8")
+
+
+def test_html_and_inline_javascript_are_served_without_console_errors(studio_base_url, tmp_path):
+    status, headers, html = _request(studio_base_url, "GET", "/")
+    assert status == 200
+    assert headers["content-type"].startswith("text/html")
+    assert "HUMAN 30" in html
+    assert "console.error" not in html
+
+    scripts = re.findall(r"<script(?:[^>]*)>(.*?)</script>", html, flags=re.DOTALL)
+    assert scripts, "the studio page must contain its browser script"
+    script_path = tmp_path / "human30-studio.js"
+    script_path.write_text("\n".join(scripts), encoding="utf-8")
+    node = shutil.which("node")
+    if node is None:
+        pytest.fail("Node.js is required for the Web Studio JavaScript syntax smoke test")
+    checked = subprocess.run([node, "--check", str(script_path)], capture_output=True, text=True, check=False)
+    assert checked.returncode == 0, checked.stderr
+
+    status, _, index_html = _request(studio_base_url, "GET", "/index.html")
+    assert status == 200
+    assert index_html == html
+
+
+def test_all_web_studio_http_routes_round_trip(studio_base_url):
+    status, _, meta = _request(studio_base_url, "GET", "/api/meta")
+    assert status == 200
+    assert meta["name"] == "Human30 Studio"
+    assert meta["stages"] and meta["scenarios"] and meta["axes"]
+
+    status, _, cohort = _request(studio_base_url, "GET", "/api/cohorts/1")
+    assert status == 200
+    assert cohort["count"] == 30
+
+    status, _, character = _request(studio_base_url, "GET", "/api/cohorts/1/character/9")
+    assert status == 200
+    assert character["id"] == 9
+    assert character["character"]["id"] == 9
+
+    generated_seed = 910001
+    generated_path = ROOT / "runs" / f"seed_{generated_seed:03d}.json"
+    try:
+        status, _, generated = _request(
+            studio_base_url,
+            "POST",
+            "/api/cohorts/generate",
+            {"seed": generated_seed, "count": 30, "age_mode": "default"},
+        )
+        assert status == 200
+        assert generated["cohort"]["count"] == 30
+
+        status, _, simulation = _request(
+            studio_base_url,
+            "POST",
+            "/api/simulate",
+            {"seed": 1, "stage_id": "S01", "scenario_id": "SC01", "runs": 2},
+        )
+        assert status == 200
+        assert simulation["mode"] == "multi"
+        assert len(simulation["scene"]["participants"]) == 30
+
+        status, _, interrogation = _request(
+            studio_base_url,
+            "POST",
+            "/api/interrogate",
+            {"seed": 1, "char_id": 9, "question": "왜 그렇게 결정했나요?"},
+        )
+        assert status == 200
+        assert interrogation["char_id"] == 9
+
+        status, _, counterfactual = _request(
+            studio_base_url,
+            "POST",
+            "/api/counterfactual",
+            {"seed": 1, "char_id": 9, "axis": "memory"},
+        )
+        assert status == 200
+        assert counterfactual["axis"] == "memory"
+        assert "evaluation" in counterfactual
+
+        compare_body = {
+            "seed": 1,
+            "sim_seed": 42,
+            "rounds": 2,
+            "ticks": 1,
+            "baseline_rules": {"fee_rate": 0.08},
+            "intervention_rules": {"fee_rate": 0.02},
+        }
+        for endpoint in ("/api/environment", "/api/environment/compare"):
+            status, _, environment = _request(studio_base_url, "POST", endpoint, {**compare_body, "compare": True})
+            assert status == 200
+            assert environment["mode"] == "compare"
+            assert environment["result"]["baseline"]["cohort_size"] == 30
+            assert "causal_failure_attribution" in environment
+
+        status, _, environment_single = _request(
+            studio_base_url,
+            "POST",
+            "/api/environment/simulate",
+            {"seed": 1, "sim_seed": 42, "rounds": 2, "ticks": 1},
+        )
+        assert status == 200
+        assert environment_single["mode"] == "single"
+        assert environment_single["result"]["cohort_size"] == 30
+
+        status, _, prompt = _request(
+            studio_base_url,
+            "POST",
+            "/api/prompt",
+            {"seed": 1, "stage_id": "S01", "scenario_id": "SC01", "char_ids": [1, 9]},
+        )
+        assert status == 200
+        assert prompt["character_count"] == 2
+        assert prompt["prompt"]
+    finally:
+        generated_path.unlink(missing_ok=True)
