@@ -39,3 +39,25 @@ def test_auto_generated_seed_recovers_from_truncated_json(tmp_path):
 
     assert recovered["seed"] == 123
     assert json.loads(seed_path.read_text(encoding="utf-8")) == recovered
+
+
+def test_auto_generated_seed_recovers_from_valid_but_incomplete_json(tmp_path):
+    seed_path = tmp_path / "seed_123.json"
+    seed_path.write_text(json.dumps({"seed": 123, "characters": []}), encoding="utf-8")
+
+    recovered = generator.load_cohort(123, runs_dir=tmp_path, auto_generate=True)
+
+    assert len(recovered["characters"]) == 30
+    assert json.loads(seed_path.read_text(encoding="utf-8")) == recovered
+
+
+def test_load_cohort_rejects_a_valid_json_file_for_the_wrong_seed(tmp_path):
+    seed_path = tmp_path / "seed_123.json"
+    seed_path.write_text(json.dumps({"seed": 999, "characters": [{"id": 1}, {"id": 2}]}), encoding="utf-8")
+
+    try:
+        generator.load_cohort(123, runs_dir=tmp_path)
+    except ValueError as exc:
+        assert "does not match" in str(exc)
+    else:
+        raise AssertionError("a saved cohort for another seed must be rejected")

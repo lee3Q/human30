@@ -884,25 +884,39 @@ def save_cohort(cohort: dict[str, Any], out_path: Path | None = None, *, force: 
     return target
 
 
+def _read_saved_cohort(path: Path, *, expected_seed: int | None = None) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("saved cohort must be a JSON object")
+    if expected_seed is not None and data.get("seed") != expected_seed:
+        raise ValueError("saved cohort seed does not match the requested seed")
+    characters = data.get("characters")
+    if not isinstance(characters, list) or not 2 <= len(characters) <= 100:
+        raise ValueError("saved cohort must contain between 2 and 100 characters")
+    if any(not isinstance(character, dict) for character in characters):
+        raise ValueError("saved cohort characters must be JSON objects")
+    return data
+
+
 def load_cohort(seed: int | str | Path, runs_dir: Path | None = None, *, auto_generate: bool = False) -> dict[str, Any]:
     rdir = runs_dir or RUNS_DIR
     if isinstance(seed, Path) or (isinstance(seed, str) and (seed.endswith(".json") or "/" in seed)):
         path = Path(seed)
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _read_saved_cohort(path)
     seed_int = int(seed)
     path = rdir / f"seed_{seed_int:03d}.json"
     if path.exists():
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            return _read_saved_cohort(path, expected_seed=seed_int)
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError):
             if not auto_generate:
                 raise
     if auto_generate:
         with _GENERATION_LOCK:
             if path.exists():
                 try:
-                    return json.loads(path.read_text(encoding="utf-8"))
-                except (json.JSONDecodeError, UnicodeDecodeError):
+                    return _read_saved_cohort(path, expected_seed=seed_int)
+                except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError):
                     pass
             cohort = generate_cohort(seed_int)
             save_cohort(cohort, path, force=True)
