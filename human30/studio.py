@@ -45,6 +45,19 @@ REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
 REQUEST_BODY_READ_CHUNK_SIZE = 64 * 1024
 
 
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"non-finite JSON constant is not supported: {value}")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key}")
+        result[key] = value
+    return result
+
+
 def _bounded_int(value: Any, *, name: str, minimum: int, maximum: int) -> int:
     if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
         raise ValueError(f"{name} must be an integer")
@@ -404,6 +417,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _send_json_and_close(self, status: int, data: dict[str, Any]) -> None:
+        self.close_connection = True
+        self._send_json(status, data)
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
@@ -429,22 +446,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         content_lengths = get_all("Content-Length") if callable(get_all) else [self.headers.get("Content-Length", "0")]
         content_lengths = content_lengths or ["0"]
         if len(content_lengths) != 1:
-            self._send_json(400, {"error": "Multiple Content-Length headers are not supported"})
+            self._send_json_and_close(400, {"error": "Multiple Content-Length headers are not supported"})
             return
         if "Transfer-Encoding" in self.headers:
-            self._send_json(400, {"error": "Transfer-Encoding requests are not supported"})
+            self._send_json_and_close(400, {"error": "Transfer-Encoding requests are not supported"})
             return
         raw_length = content_lengths[0]
         if re.fullmatch(r"[0-9]+", raw_length.strip()) is None:
-            self._send_json(400, {"error": "Invalid Content-Length header"})
+            self._send_json_and_close(400, {"error": "Invalid Content-Length header"})
             return
         try:
             length = int(raw_length)
         except ValueError:
-            self._send_json(400, {"error": "Invalid Content-Length header"})
+            self._send_json_and_close(400, {"error": "Invalid Content-Length header"})
             return
         if length < 0 or length > MAX_REQUEST_BYTES:
-            self._send_json(413, {"error": f"Request body must be between 0 and {MAX_REQUEST_BYTES} bytes"})
+            self._send_json_and_close(413, {"error": f"Request body must be between 0 and {MAX_REQUEST_BYTES} bytes"})
             return
         if length == 0:
             raw = b"{}"
@@ -457,19 +474,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 while remaining:
                     timeout = deadline - time.monotonic()
                     if timeout <= 0:
-                        self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
+                        self._send_json_and_close(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
                         return
                     self.connection.settimeout(timeout)
                     try:
                         chunk = self.rfile.read(min(remaining, REQUEST_BODY_READ_CHUNK_SIZE))
                     except socket.timeout:
-                        self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
+                        self._send_json_and_close(HTTPStatus.REQUEST_TIMEOUT, {"error": "Request body read timed out"})
                         return
                     except OSError:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Request body read failed"})
+                        self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Request body read failed"})
                         return
                     if not chunk:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Request body is shorter than Content-Length"})
+                        self._send_json_and_close(HTTPStatus.BAD_REQUEST, {"error": "Request body is shorter than Content-Length"})
                         return
                     raw_parts.append(chunk)
                     remaining -= len(chunk)
@@ -480,8 +497,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     pass
             raw = b"".join(raw_parts)
         try:
-            body = json.loads(raw.decode("utf-8") or "{}")
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            body = json.loads(
+                raw.decode("utf-8") or "{}",
+                object_pairs_hook=_reject_duplicate_json_keys,
+                parse_constant=_reject_json_constant,
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             self._send_json(400, {"error": "Invalid JSON request body"})
             return
         status, res = dispatch_api("POST", path, body)

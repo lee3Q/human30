@@ -282,12 +282,17 @@ def test_http_reports_body_read_oserror_and_restores_socket_timeout():
         headers = {"Content-Length": "2"}
         rfile = FailingBody()
         connection = FakeConnection()
+        close_connection = False
 
         def __init__(self):
             self.responses = []
 
         def _send_json(self, status, data):
             self.responses.append((status, data))
+
+        def _send_json_and_close(self, status, data):
+            self.close_connection = True
+            self._send_json(status, data)
 
     handler = FakeHandler()
     StudioRequestHandler.do_POST(handler)
@@ -296,3 +301,24 @@ def test_http_reports_body_read_oserror_and_restores_socket_timeout():
     assert len(handler.connection.timeouts) == 2
     assert 0 < handler.connection.timeouts[0] <= studio_module.REQUEST_BODY_READ_TIMEOUT_SECONDS
     assert handler.connection.timeouts[1] == 3.0
+    assert handler.close_connection is True
+
+
+def test_http_rejects_nonstandard_json_constants_and_duplicate_keys(studio_base_url):
+    parsed = re.match(r"^http://([^:]+):(\d+)$", studio_base_url)
+    assert parsed
+    host, port = parsed.group(1), int(parsed.group(2))
+
+    for raw_body in (
+        b'{"prior_votes":{"9":NaN}}',
+        b'{"seed":1,"seed":2}',
+    ):
+        connection = HTTPConnection(host, port, timeout=5)
+        connection.putrequest("POST", "/api/simulate")
+        connection.putheader("Content-Length", str(len(raw_body)))
+        connection.putheader("Content-Type", "application/json")
+        connection.endheaders(raw_body)
+        response = connection.getresponse()
+        assert response.status == 400
+        assert "Invalid JSON" in response.read().decode("utf-8")
+        connection.close()
