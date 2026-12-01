@@ -42,6 +42,7 @@ MAX_SHOPS = 64
 MAX_POLICY_GRID_VALUES = 32
 MAX_POLICY_TICKS = 10
 MAX_POLICY_ROUNDS = 10
+MAX_INTERROGATION_QUESTION_LENGTH = 4_096
 REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
 REQUEST_HEADER_READ_TIMEOUT_SECONDS = 5.0
 RESPONSE_WRITE_TIMEOUT_SECONDS = 5.0
@@ -93,6 +94,14 @@ def _optional_text(value: Any, *, name: str) -> str | None:
     if not isinstance(value, str):
         raise ValueError(f"{name} must be a string")
     return value or None
+
+
+def _bounded_text(value: Any, *, name: str, maximum: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    if len(value) > maximum:
+        raise ValueError(f"{name} must contain at most {maximum} characters")
+    return value
 
 
 def _validate_grid(body: dict[str, Any], key: str) -> None:
@@ -283,7 +292,11 @@ def dispatch_api(method: str, path: str, body: dict[str, Any] | None = None) -> 
         if method == "POST" and path == "/api/interrogate":
             seed = _bounded_int(body.get("seed", 1), name="seed", minimum=0, maximum=MAX_SEED)
             char_id = _bounded_int(body.get("char_id", 9), name="char_id", minimum=1, maximum=MAX_COHORT_SIZE)
-            question = str(body.get("question", "방금 왜 그렇게 행동했나요?"))
+            question = _bounded_text(
+                body.get("question", "방금 왜 그렇게 행동했나요?"),
+                name="question",
+                maximum=MAX_INTERROGATION_QUESTION_LENGTH,
+            )
             stage_id = _validated_choice(
                 body.get("stage_id", "S01"), name="stage_id", allowed=VALID_STAGE_IDS, normalizer=str.upper,
             )

@@ -173,6 +173,27 @@ def test_studio_rejects_non_string_custom_simulation_text(field, value):
     assert response["error"] == f"{field} must be a string"
 
 
+@pytest.mark.parametrize("question", [None, True, 42, {"text": "bad"}, ["bad"]])
+def test_studio_rejects_non_string_interrogation_questions(question):
+    status, response = dispatch_api("POST", "/api/interrogate", {"question": question})
+
+    assert status == 400
+    assert response["error"] == "question must be a string"
+
+
+def test_studio_bounds_interrogation_question_length():
+    from human30.studio import MAX_INTERROGATION_QUESTION_LENGTH
+
+    status, response = dispatch_api(
+        "POST",
+        "/api/interrogate",
+        {"question": "?" * (MAX_INTERROGATION_QUESTION_LENGTH + 1)},
+    )
+
+    assert status == 400
+    assert "question must contain at most" in response["error"]
+
+
 def test_multi_simulation_preserves_custom_stage_and_prior_votes():
     status, response = dispatch_api(
         "POST",
