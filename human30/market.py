@@ -95,18 +95,30 @@ def _normalise_shop(raw: Mapping[str, Any], index: int) -> dict[str, Any]:
     shop_id = raw_shop_id
     if not shop_id or len(shop_id) > 128:
         raise ValueError("shop_id must contain between 1 and 128 characters")
+
+    def finite_number(value: Any, field: str) -> float:
+        if isinstance(value, bool):
+            raise ValueError(f"shop {shop_id} {field} must be a finite number")
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"shop {shop_id} {field} must be a finite number") from exc
+        if not math.isfinite(number):
+            raise ValueError(f"shop {shop_id} {field} must be a finite number")
+        return number
+
     if "base_price" in shop:
-        base_price = _number(shop["base_price"], float("nan"))
-        if not (math.isfinite(base_price) and base_price > 0):
+        base_price = finite_number(shop["base_price"], "base_price")
+        if base_price <= 0:
             raise ValueError(f"shop {shop_id} base_price must be a finite positive number")
         shop["base_price"] = base_price
-    reputation = _number(shop.get("reputation", 0.5), float("nan"))
-    if not (math.isfinite(reputation) and 0.0 <= reputation <= 1.0):
+    reputation = finite_number(shop.get("reputation", 0.5), "reputation")
+    if not 0.0 <= reputation <= 1.0:
         raise ValueError(f"shop {shop_id} reputation must be between 0 and 1")
     shop["reputation"] = reputation
     if "quality_signal" in shop:
-        quality_signal = _number(shop["quality_signal"], float("nan"))
-        if not (math.isfinite(quality_signal) and 0.0 <= quality_signal <= 1.0):
+        quality_signal = finite_number(shop["quality_signal"], "quality_signal")
+        if not 0.0 <= quality_signal <= 1.0:
             raise ValueError(f"shop {shop_id} quality_signal must be between 0 and 1")
         shop["quality_signal"] = quality_signal
     shop["shop_id"] = shop_id

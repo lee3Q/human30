@@ -32,7 +32,7 @@ def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
 def _number(value: Any, default: float = 0.0) -> float:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if math.isfinite(number) else default
 
@@ -731,7 +731,9 @@ def simulate_environment(
         raise ValueError("cohort must be an object")
     cohort_seed = _integer_value(seed if seed is not None else cohort.get("seed", 1), name="seed")
     sim_seed = _integer_value(sim_seed, name="sim_seed")
-    config = rules if isinstance(rules, EnvironmentRules) else EnvironmentRules.from_mapping(rules)
+    # Re-normalise instances too.  Dataclasses can be constructed directly
+    # with NaN or zero shelf intervals, bypassing from_mapping() otherwise.
+    config = EnvironmentRules.from_mapping(rules.as_dict() if isinstance(rules, EnvironmentRules) else rules)
     if rounds is not None:
         rounds = _bounded_count(rounds, name="rounds", maximum=MAX_ENVIRONMENT_ROUNDS)
         config = EnvironmentRules.from_mapping({**config.as_dict(), "max_rounds": rounds})

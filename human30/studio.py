@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 import webbrowser
 from http import HTTPStatus
@@ -42,9 +43,11 @@ MAX_POLICY_GRID_VALUES = 32
 MAX_POLICY_TICKS = 10
 MAX_POLICY_ROUNDS = 10
 REQUEST_BODY_READ_TIMEOUT_SECONDS = 5.0
+REQUEST_HEADER_READ_TIMEOUT_SECONDS = 5.0
 RESPONSE_WRITE_TIMEOUT_SECONDS = 5.0
 REQUEST_BODY_READ_CHUNK_SIZE = 64 * 1024
 STUDIO_REQUEST_QUEUE_SIZE = 128
+MAX_STUDIO_REQUEST_WORKERS = 16
 VALID_PROVIDERS = frozenset({"engine", "openai", "anthropic", "openrouter", "ollama"})
 VALID_STAGE_IDS = frozenset(item["id"] for item in list_stages())
 VALID_SCENARIO_IDS = frozenset(item["id"] for item in list_scenarios())
@@ -73,6 +76,15 @@ def _bounded_int(value: Any, *, name: str, minimum: int, maximum: int) -> int:
     if parsed < minimum or parsed > maximum:
         raise ValueError(f"{name} must be between {minimum} and {maximum}")
     return parsed
+
+
+def _bounded_json_int(value: Any, *, name: str, minimum: int, maximum: int) -> int:
+    """Accept only JSON integer values for fields whose type is part of the API contract."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    if value < minimum or value > maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
 
 
 def _optional_text(value: Any, *, name: str) -> str | None:
@@ -140,7 +152,7 @@ def _parse_prior_votes(
             raise ValueError(f"prior_votes character id {character_id} is not in the cohort")
         if character_id in parsed:
             raise ValueError("prior_votes contains duplicate character ids")
-        parsed[character_id] = _bounded_int(
+        parsed[character_id] = _bounded_json_int(
             votes, name="prior_votes value", minimum=0, maximum=max_votes
         )
     return parsed
@@ -472,6 +484,34 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         return
 
+    def setup(self) -> None:
+        # BaseHTTPRequestHandler parses the request line and headers before
+        # do_POST() can install its body deadline.  Install a socket deadline
+        # first so an incomplete header cannot pin a worker forever.
+        super().setup()
+        try:
+            self.connection.settimeout(REQUEST_HEADER_READ_TIMEOUT_SECONDS)
+        except OSError:
+            self.close_connection = True
+            raise
+
+    def handle(self) -> None:
+        limiter = getattr(getattr(self, "server", None), "request_slots", None)
+        if limiter is not None and not limiter.acquire(blocking=False):
+            self.close_connection = True
+            # The request line has not been parsed on this fast rejection
+            # path.  Seed the fields used by send_response() and log_request()
+            # so the client still receives a valid HTTP response.
+            self.request_version = "HTTP/1.0"
+            self.requestline = "<capacity-rejected>"
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Studio request capacity is full"})
+            return
+        try:
+            super().handle()
+        finally:
+            if limiter is not None:
+                limiter.release()
+
     def _send_bytes(self, status: int, content_type: str, payload: bytes, *, cache_control: str | None = None) -> None:
         connection = getattr(self, "connection", None)
         original_timeout: float | None = None
@@ -480,7 +520,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 original_timeout = connection.gettimeout()
                 connection.settimeout(RESPONSE_WRITE_TIMEOUT_SECONDS)
             except OSError:
-                connection = None
+                self.close_connection = True
+                return
         try:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -613,6 +654,12 @@ class StudioHTTPServer(ThreadingHTTPServer):
     """Threaded studio server with enough accept backlog for bursty clients."""
 
     request_queue_size = STUDIO_REQUEST_QUEUE_SIZE
+    daemon_threads = False
+    block_on_close = True
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.request_slots = threading.BoundedSemaphore(MAX_STUDIO_REQUEST_WORKERS)
+        super().__init__(*args, **kwargs)
 
 
 def run_studio(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = False) -> None:
@@ -632,4 +679,5 @@ def run_studio(host: str = "127.0.0.1", port: int = 8000, open_browser: bool = F
     except KeyboardInterrupt:
         print("\nShutting down Human30 Studio...")
     finally:
+        server.shutdown()
         server.server_close()
