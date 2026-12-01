@@ -893,8 +893,30 @@ def _read_saved_cohort(path: Path, *, expected_seed: int | None = None) -> dict[
     characters = data.get("characters")
     if not isinstance(characters, list) or not 2 <= len(characters) <= 100:
         raise ValueError("saved cohort must contain between 2 and 100 characters")
-    if any(not isinstance(character, dict) for character in characters):
-        raise ValueError("saved cohort characters must be JSON objects")
+    required_character_fields = {"id", "sex", "body", "memory", "identity", "korea"}
+    character_ids: set[int] = set()
+    for character in characters:
+        if not isinstance(character, dict):
+            raise ValueError("saved cohort characters must be JSON objects")
+        if not required_character_fields.issubset(character):
+            raise ValueError("saved cohort contains an incomplete character")
+        character_id = character["id"]
+        if isinstance(character_id, bool) or not isinstance(character_id, int) or not 1 <= character_id <= 100:
+            raise ValueError("saved cohort character ids must be bounded integers")
+        if character_id in character_ids:
+            raise ValueError("saved cohort contains duplicate character ids")
+        character_ids.add(character_id)
+    constraints = data.get("constraints")
+    if constraints is not None:
+        if not isinstance(constraints, dict):
+            raise ValueError("saved cohort constraints must be a JSON object")
+        sex_ratio = constraints.get("sex_ratio")
+        if isinstance(sex_ratio, dict) and "M" in sex_ratio and "F" in sex_ratio:
+            ratio_values = (sex_ratio["M"], sex_ratio["F"])
+            if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in ratio_values):
+                raise ValueError("saved cohort sex ratio must contain non-negative integers")
+            if sum(ratio_values) != len(characters):
+                raise ValueError("saved cohort character count does not match its constraints")
     return data
 
 
@@ -934,8 +956,8 @@ def list_seeds(runs_dir: Path | None = None) -> list[dict[str, Any]]:
         if not m:
             continue
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            chars = data.get("characters", [])
+            data = _read_saved_cohort(p, expected_seed=int(m.group(1)))
+            chars = data["characters"]
             ages = [c.get("age", 20) for c in chars]
             out.append({
                 "seed": data.get("seed", int(m.group(1))),
