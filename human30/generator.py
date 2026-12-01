@@ -8,6 +8,7 @@ import os
 import random
 import re
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TABLES_DIR = ROOT / "tables"
 RUNS_DIR = ROOT / "runs"
 DATA_DIR = ROOT / "data"
+
+_GENERATION_LOCK = threading.RLock()
 
 REFLEX_SIGNATURE = {
     "대결형": "즉각 대응·말 빨라짐·표정 굳음",
@@ -729,25 +732,67 @@ def compute_sex_rank(characters: list[dict[str, Any]]) -> None:
 
 
 def write_seed(out_path: Path, payload: str, *, force: bool) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    if force:
+    def write_temp() -> str:
         fd, tmp_name = tempfile.mkstemp(dir=out_path.parent, prefix=out_path.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(payload)
-            os.replace(tmp_name, out_path)
+                stream.flush()
+                os.fsync(stream.fileno())
         except BaseException:
             try:
                 os.unlink(tmp_name)
             except OSError:
                 pass
             raise
-        return
-    with out_path.open("x", encoding="utf-8") as stream:
-        stream.write(payload)
+        return tmp_name
+
+    def sync_parent() -> None:
+        directory_fd = os.open(out_path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = write_temp()
+    try:
+        if force:
+            os.replace(tmp_name, out_path)
+        else:
+            os.link(tmp_name, out_path)
+        sync_parent()
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
 
 
 def generate_cohort(
+    seed: int,
+    *,
+    count: int = 30,
+    age_mode: str = "default",
+    min_age: int | None = None,
+    max_age: int | None = None,
+    tables_dir: Path | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Generate a reproducible cohort safely when callers share a process."""
+    with _GENERATION_LOCK:
+        return _generate_cohort(
+            seed,
+            count=count,
+            age_mode=age_mode,
+            min_age=min_age,
+            max_age=max_age,
+            tables_dir=tables_dir,
+            data_dir=data_dir,
+        )
+
+
+def _generate_cohort(
     seed: int,
     *,
     count: int = 30,
@@ -839,20 +884,66 @@ def save_cohort(cohort: dict[str, Any], out_path: Path | None = None, *, force: 
     return target
 
 
+def _read_saved_cohort(path: Path, *, expected_seed: int | None = None) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("saved cohort must be a JSON object")
+    if expected_seed is not None and data.get("seed") != expected_seed:
+        raise ValueError("saved cohort seed does not match the requested seed")
+    characters = data.get("characters")
+    if not isinstance(characters, list) or not 2 <= len(characters) <= 100:
+        raise ValueError("saved cohort must contain between 2 and 100 characters")
+    required_character_fields = {"id", "sex", "body", "memory", "identity", "korea"}
+    character_ids: set[int] = set()
+    for character in characters:
+        if not isinstance(character, dict):
+            raise ValueError("saved cohort characters must be JSON objects")
+        if not required_character_fields.issubset(character):
+            raise ValueError("saved cohort contains an incomplete character")
+        character_id = character["id"]
+        if isinstance(character_id, bool) or not isinstance(character_id, int) or not 1 <= character_id <= 100:
+            raise ValueError("saved cohort character ids must be bounded integers")
+        if character_id in character_ids:
+            raise ValueError("saved cohort contains duplicate character ids")
+        character_ids.add(character_id)
+    constraints = data.get("constraints")
+    if constraints is not None:
+        if not isinstance(constraints, dict):
+            raise ValueError("saved cohort constraints must be a JSON object")
+        sex_ratio = constraints.get("sex_ratio")
+        if isinstance(sex_ratio, dict) and "M" in sex_ratio and "F" in sex_ratio:
+            ratio_values = (sex_ratio["M"], sex_ratio["F"])
+            if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in ratio_values):
+                raise ValueError("saved cohort sex ratio must contain non-negative integers")
+            if sum(ratio_values) != len(characters):
+                raise ValueError("saved cohort character count does not match its constraints")
+    return data
+
+
 def load_cohort(seed: int | str | Path, runs_dir: Path | None = None, *, auto_generate: bool = False) -> dict[str, Any]:
     rdir = runs_dir or RUNS_DIR
     if isinstance(seed, Path) or (isinstance(seed, str) and (seed.endswith(".json") or "/" in seed)):
         path = Path(seed)
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _read_saved_cohort(path)
     seed_int = int(seed)
     path = rdir / f"seed_{seed_int:03d}.json"
-    if not path.exists():
-        if auto_generate:
+    if path.exists():
+        try:
+            return _read_saved_cohort(path, expected_seed=seed_int)
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError):
+            if not auto_generate:
+                raise
+    if auto_generate:
+        with _GENERATION_LOCK:
+            if path.exists():
+                try:
+                    return _read_saved_cohort(path, expected_seed=seed_int)
+                except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError):
+                    pass
             cohort = generate_cohort(seed_int)
             save_cohort(cohort, path, force=True)
             return cohort
-        raise FileNotFoundError(f"Seed {seed_int} not found at {path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    raise FileNotFoundError(f"Seed {seed_int} not found at {path}")
 
 
 def list_seeds(runs_dir: Path | None = None) -> list[dict[str, Any]]:
@@ -865,8 +956,8 @@ def list_seeds(runs_dir: Path | None = None) -> list[dict[str, Any]]:
         if not m:
             continue
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            chars = data.get("characters", [])
+            data = _read_saved_cohort(p, expected_seed=int(m.group(1)))
+            chars = data["characters"]
             ages = [c.get("age", 20) for c in chars]
             out.append({
                 "seed": data.get("seed", int(m.group(1))),

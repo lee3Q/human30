@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import urllib.error
@@ -628,17 +629,24 @@ def simulate_scene(
             ensure_ascii=False,
         )
         llm_res = _call_llm_json(provider, model, sys_prompt, usr_prompt)
-        if llm_res and isinstance(llm_res.get("overrides"), list):
+        if isinstance(llm_res, dict) and isinstance(llm_res.get("overrides"), list):
             used_provider = provider.lower()
-            ov_map = {int(item["id"]): item for item in llm_res["overrides"] if isinstance(item, dict) and "id" in item}
+            ov_map: dict[int, dict[str, Any]] = {}
+            for item in llm_res["overrides"]:
+                if not isinstance(item, dict):
+                    continue
+                raw_id = item.get("id")
+                if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id not in by_id:
+                    continue
+                ov_map[raw_id] = item
             for p in participants:
                 ov = ov_map.get(p["id"])
                 if ov:
-                    if ov.get("utterance"):
-                        p["utterance"] = str(ov["utterance"])
+                    if isinstance(ov.get("utterance"), str) and ov["utterance"]:
+                        p["utterance"] = ov["utterance"]
                     for k in ("surface", "xray", "phone", "subconscious"):
-                        if ov.get(k):
-                            p["lenses"][k] = str(ov[k])
+                        if isinstance(ov.get(k), str) and ov[k]:
+                            p["lenses"][k] = ov[k]
 
     # Compute vote tally & network dynamics
     vote_counts: Counter[int] = Counter(p["target_id"] for p in participants)
@@ -716,9 +724,14 @@ def run_multi_simulation(
     *,
     stage_id: str = "S01",
     scenario_id: str = "SC01",
+    custom_stage_text: str | None = None,
     custom_stimulus: str | None = None,
     runs: int = 5,
     base_sim_seed: int = 42,
+    tick: int = 1,
+    provider: str = "engine",
+    model: str | None = None,
+    prior_votes: dict[int, int] | None = None,
 ) -> dict[str, Any]:
     """Run the same scenario multiple times to observe structural invariance vs stochastic drift."""
     runs = max(2, min(10, int(runs)))
@@ -728,9 +741,13 @@ def run_multi_simulation(
             cohort,
             stage_id=stage_id,
             scenario_id=scenario_id,
+            custom_stage_text=custom_stage_text,
             custom_stimulus=custom_stimulus,
             sim_seed=base_sim_seed + i * 17,
-            tick=1,
+            tick=tick,
+            provider=provider,
+            model=model,
+            prior_votes=prior_votes,
         )
         for i in range(runs)
     ]
@@ -872,12 +889,23 @@ def interrogate_character(
             "당신은 인간30 캐릭터 심문 엔진입니다. JSON {'public_reply': str, 'xray_thought': str, 'subconscious_leak': str, 'defense': str, 'sincerity': int}로만 답하세요.",
             json.dumps({"character": p["one_liner"], "question": q_clean, "scene_state": p["lenses"]}, ensure_ascii=False),
         )
-        if llm_res and llm_res.get("public_reply"):
-            public_reply = str(llm_res["public_reply"])
-            xray_thought = str(llm_res.get("xray_thought", xray_thought))
-            sub_leak = str(llm_res.get("subconscious_leak", sub_leak))
-            defense = str(llm_res.get("defense", defense))
-            sincerity = int(llm_res.get("sincerity", sincerity))
+        if isinstance(llm_res, dict) and isinstance(llm_res.get("public_reply"), str) and llm_res["public_reply"]:
+            public_reply = llm_res["public_reply"]
+            if isinstance(llm_res.get("xray_thought"), str) and llm_res["xray_thought"]:
+                xray_thought = llm_res["xray_thought"]
+            if isinstance(llm_res.get("subconscious_leak"), str) and llm_res["subconscious_leak"]:
+                sub_leak = llm_res["subconscious_leak"]
+            if isinstance(llm_res.get("defense"), str) and llm_res["defense"]:
+                defense = llm_res["defense"]
+            candidate_sincerity = llm_res.get("sincerity")
+            if (
+                isinstance(candidate_sincerity, int) and not isinstance(candidate_sincerity, bool)
+            ) or (
+                isinstance(candidate_sincerity, float)
+                and math.isfinite(candidate_sincerity)
+                and candidate_sincerity.is_integer()
+            ):
+                sincerity = max(0, min(100, int(candidate_sincerity)))
 
     return {
         "char_id": char_id,

@@ -93,3 +93,58 @@ def test_generate_seed_rejects_unknown_options(tmp_path):
     assert result.returncode == 1
     assert "--focre" in result.stderr
     assert not _seed_file(tmp_path).exists()
+
+
+def test_subprocess_crash_before_publish_can_be_replayed_without_partial_seed(tmp_path):
+    script = _make_tree(tmp_path)
+    seed_file = _seed_file(tmp_path)
+    crash_code = """
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+import generate_seed
+os.fsync = lambda fd: os._exit(70)
+generate_seed.write_seed(Path(sys.argv[1]), '{\"seed\": 42}', force=False)
+"""
+
+    crashed = subprocess.run(
+        [sys.executable, "-c", crash_code, str(seed_file), str(script.parent)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert crashed.returncode == 70
+    assert not seed_file.exists()
+
+    replay = _run(script, "42")
+    assert replay.returncode == 0, replay.stderr
+    assert json.loads(seed_file.read_text(encoding="utf-8"))["seed"] == 42
+
+
+def test_subprocess_crash_during_forced_replacement_preserves_previous_seed(tmp_path):
+    script = _make_tree(tmp_path)
+    seed_file = _seed_file(tmp_path)
+    seed_file.write_text('{"seed": 7}\n', encoding="utf-8")
+    crash_code = """
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+import generate_seed
+os.fsync = lambda fd: os._exit(70)
+generate_seed.write_seed(Path(sys.argv[1]), '{\"seed\": 42}', force=True)
+"""
+
+    crashed = subprocess.run(
+        [sys.executable, "-c", crash_code, str(seed_file), str(script.parent)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert crashed.returncode == 70
+    assert json.loads(seed_file.read_text(encoding="utf-8"))["seed"] == 7
+
+    replay = _run(script, "42", "--force")
+    assert replay.returncode == 0, replay.stderr
+    assert json.loads(seed_file.read_text(encoding="utf-8"))["seed"] == 42
