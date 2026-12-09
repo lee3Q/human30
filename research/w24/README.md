@@ -1,9 +1,11 @@
 # W24 Human30 연구
 
+[측정 결과와 원자료](RESULTS.md)
+
 ## 출발점
 
 - Human30 main `4cac7cd28adf5bf0683634d5b7bcb6c0794996f3`의 [아키텍처 §4](../../docs/ARCHITECTURE.md)는 4개 축 중 하나의 변경과 판단·감정·행동·발화 비교를 명시한다.
-- 기존 [반사실 실행기](../../human30/counterfactual.py)는 `world_model`의 변이 arm에서 지목 압박을 0표에서 6표로 올리며 시뮬레이션 시드도 7만큼 바꾼다. 기존 매니페스트에는 기준 시드 하나만 있다.
+- 기존 [반사실 실행기](https://github.com/lee3Q/human30/blob/4cac7cd28adf5bf0683634d5b7bcb6c0794996f3/human30/counterfactual.py)는 `world_model`의 변이 arm에서 지목 압박을 0표에서 6표로 올리며 시뮬레이션 시드도 7만큼 바꾼다. 기존 매니페스트에는 기준 시드 하나만 있다.
 - 열린 [PR #35](https://github.com/lee3Q/human30/pull/35)는 별도의 Codbeing 협상 환경을 제안한다. 확인한 head는 `064beb4fb8d2a519a238a9c49e5df5cf7618408c`다. 장면 실험의 기준은 main이다.
 
 ## W24-01 지목 압박과 난수 시드
@@ -34,3 +36,34 @@ python -m research.w24.pressure summarize \
 ```
 
 CSV는 시드·무대·시나리오·조건별 숫자만 기록한다. 매니페스트는 입력 범위와 소스·테이블·CSV SHA-256을 보존한다. 기존 결과 경로에는 덮어쓰지 않는다. 분석기는 A/A 불일치, 비초점 인물의 격리 위반 또는 스트레스 검산 실패를 JSON으로 기록하고 종료 코드 1을 반환한다.
+
+## W24-02 협상 및 시장 규칙의 개별 효과
+
+PR #35의 기존 세 벤치마크는 규칙을 세 개씩 한꺼번에 바꾼다. 각 묶음의 기존·변경 수준을 그대로 사용해 `2³` 완전요인 실험을 만들었다. 같은 코호트·시드·사회 그래프 안에서 기준(000), 개별 규칙, 두 규칙의 조합, 전체 변경(111)을 실행한다. 코호트 201–248, 시뮬레이션 시드 2001–2003에 대해 4 tick까지 비교한다.
+
+- 가설 H5. 단일 tick의 합의율 개선이 이후 tick의 합의율 개선으로 이어진다. tick 1·4의 전체 묶음 효과와 코호트별 역전 수로 반증한다.
+- 후속 검증 H6. 초반 재고 소진이 후반 합의율 격차에 기여한다. 초반 실행을 본 뒤 추가한 검증으로, 코호트 301–348과 시뮬레이션 시드 3001–3003을 별도 사용한다. 후반 합의율을 누적 판매량, tick 시작 재고 및 재고 부족·만료 건수와 함께 비교한다.
+- 규칙별 주효과는 나머지 두 규칙의 네 상태에서 계산한 고수준−저수준의 평균이다. 이원 상호작용은 세 번째 규칙의 두 수준에 대한 차이의 차이의 평균이다. 합의율과 `customer_trust`는 tick별 값이다. 판매량·결함 보고·이익은 해당 tick까지 누적한다.
+- 세 벤치마크는 공통 협상·재고 모델을 사용한다. 팀 거버넌스의 실제 공정성이나 개인정보 동의 효력을 이 지표로 판단할 수 없다. 기존 엔진의 원인 라벨 대신, 각 규칙을 실제로 전환한 결과로 효과를 측정한다.
+
+W24 체크아웃이 `$w24_checkout`에 있을 때, 같은 로컬 저장소에 PR #35의 확인된 커밋을 별도 worktree로 체크아웃해 실행한다.
+
+```bash
+git worktree add --detach ../human30-pr35 064beb4fb8d2a519a238a9c49e5df5cf7618408c
+cd ../human30-pr35
+PYTHONPATH="$PWD" python "$w24_checkout/research/w24/factorial.py" \
+  --csv /tmp/w24-factorial.csv --out /tmp/w24-factorial-summary.json
+PYTHONPATH="$PWD" python "$w24_checkout/research/w24/factorial.py" \
+  --cohort-start 301 --sim-start 3001 \
+  --csv /tmp/w24-factorial-holdout.csv --out /tmp/w24-factorial-holdout-summary.json
+```
+
+## W24-03 재고 경로 반증
+
+후반 합의율의 역전이 재고 경로에서 발생하는지 코호트 401–424와 시뮬레이션 시드 4001–4003으로 검증한다. 원본 PR의 상태 전이 함수를 사용하여 기준·변경 규칙에서 네 tick을 각각 재실행한다. 재고 보충군에서는 tick 시작 수량만 코호트 크기로 복원한다. 재고 연령, 가격 경로와 구전 신호 갱신 공식은 기존 엔진을 사용한다. 재고 이월군이 공개 SDK의 전체 tick 출력과 동일하고, 보충군의 첫 tick 또한 동일해야 한다.
+
+```bash
+# PR #35의 고정 worktree에서 실행
+PYTHONPATH="$PWD" python "$w24_checkout/research/w24/inventory.py" \
+  --csv /tmp/w24-inventory.csv --out /tmp/w24-inventory-summary.json
+```
