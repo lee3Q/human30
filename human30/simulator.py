@@ -16,6 +16,10 @@ from human30.catalog import get_scenario, get_stage
 from human30.generator import load_cohort
 
 
+LEGACY_RANDOMNESS = "legacy-scene-stream-v1"
+PAIRED_RANDOMNESS = "participant-phase-stream-v1"
+
+
 def _short_reflex(primary: str) -> str:
     return primary.split(" ")[0]
 
@@ -556,8 +560,11 @@ def simulate_scene(
     provider: str = "engine",
     model: str | None = None,
     prior_votes: dict[int, int] | None = None,
+    randomness: str = LEGACY_RANDOMNESS,
 ) -> dict[str, Any]:
-    """Run one multi-agent simulation tick across the cohort with 4 observation lenses."""
+    """Run one simulation tick. Paired randomness isolates actors and decision phases."""
+    if randomness not in (LEGACY_RANDOMNESS, PAIRED_RANDOMNESS):
+        raise ValueError(f"unknown simulation randomness: {randomness}")
     cohort = load_cohort(cohort_or_seed) if not isinstance(cohort_or_seed, dict) else cohort_or_seed
     chars = cohort["characters"]
     rk = compute_rankings(chars)
@@ -580,11 +587,16 @@ def simulate_scene(
     participants: list[dict[str, Any]] = []
     for c in chars:
         cid = c["id"]
+        stress_rng = target_rng = rng
+        if randomness == PAIRED_RANDOMNESS:
+            stream = f"{PAIRED_RANDOMNESS}:{cohort['seed']}:{sim_seed}:{tick}:{cid}"
+            stress_rng = random.Random(f"{stream}:stress")
+            target_rng = random.Random(f"{stream}:target")
         stress, active_reflex, somatic = _compute_stress(
-            c, stage, scenario, rng, prior_votes_against=prior_votes.get(cid, 0)
+            c, stage, scenario, stress_rng, prior_votes_against=prior_votes.get(cid, 0)
         )
         tid, pub_id, reason = _select_target(
-            c, chars, rk, scenario, stress, active_reflex, rng, public_tally_so_far
+            c, chars, rk, scenario, stress, active_reflex, target_rng, public_tally_so_far
         )
         public_tally_so_far[pub_id or tid] += 1
         entry = _build_lenses(

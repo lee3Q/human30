@@ -8,7 +8,7 @@ from typing import Any
 from human30.evaluate import evaluate
 from human30.generator import compute_sex_rank, load_cohort
 from human30.paired import AXES, build_run
-from human30.simulator import simulate_scene
+from human30.simulator import LEGACY_RANDOMNESS, PAIRED_RANDOMNESS, simulate_scene
 
 AXIS_DESCRIPTIONS = {
     "body": {
@@ -29,7 +29,7 @@ AXIS_DESCRIPTIONS = {
     "world_model": {
         "axis": "world_model",
         "title": "World Map (노출도·지목 압박·무대 맥락)",
-        "description": "캐릭터 내면 스펙은 고정하고, 자신을 향한 기존 득표 압박과 공개 노출 수위만 단독 변경합니다.",
+        "description": "캐릭터 스펙과 공개 노출 수위는 고정하고, 자신을 향한 기존 득표 압박만 변경합니다.",
     },
 }
 
@@ -196,19 +196,22 @@ def run_counterfactual(
         mutation_summary = "세계 지도(World Map) 변이: 직전 라운드에서 본인(#{:02d})에게 6표가 집중되어 공개 처형 위기에 몰린 상황".format(char_id)
         cond_1["world_model"] = f"무대 {stage_id} / 시나리오 {scenario_id} (사전 지목 압박 6표 집중 — 공개 추궁 위기)"
 
+    randomness = PAIRED_RANDOMNESS if axis == "world_model" else LEGACY_RANDOMNESS
     scene_0 = simulate_scene(
         base_cohort,
         stage_id=stage_id,
         scenario_id=scenario_id,
         sim_seed=sim_seed,
         prior_votes=prior_votes_0,
+        randomness=randomness,
     )
     scene_1 = simulate_scene(
         alt_cohort,
         stage_id=stage_id,
         scenario_id=scenario_id,
-        sim_seed=sim_seed + (7 if axis == "world_model" else 0),
+        sim_seed=sim_seed,
         prior_votes=prior_votes_1,
+        randomness=randomness,
     )
 
     p0 = next(p for p in scene_0["participants"] if p["id"] == char_id)
@@ -272,7 +275,13 @@ def run_counterfactual(
         model={"id": "human30-psych-engine", "version": "2.0.0", "source": "local-stdlib"},
         seed=sim_seed,
         settings={"stage_id": stage_id, "scenario_id": scenario_id, "char_id": char_id},
-        environment={"runtime": "python-stdlib", "deterministic": True},
+        environment={
+            "runtime": "python-stdlib",
+            "deterministic": True,
+            "randomness": randomness,
+            "arm_sim_seeds": [scene_0["sim_seed"], scene_1["sim_seed"]],
+            "arm_prior_votes": [{}, {str(cid): votes for cid, votes in prior_votes_1.items()}],
+        },
         retries=[0, 0],
     )
     receipt = evaluate(pair_obj)
